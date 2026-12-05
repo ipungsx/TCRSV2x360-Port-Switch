@@ -339,7 +339,10 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
       const EntradaShader& e = *it->second;
       std::vector<bool> fetch(microcodigo.size(), false);
       for (const ElementoVertice& el : e.elementos) {
-        for (size_t j = 0; j < 3; ++j) fetch[size_t(el.instruccion) * 3 + j] = true;
+        for (size_t j = 0; j < 3; ++j) {
+          const size_t pos = size_t(el.instruccion) * 3 + j;
+          if (pos < fetch.size()) fetch[pos] = true;
+        }
       }
       size_t distintas = 0;
       for (size_t w = 0; w < microcodigo.size(); ++w) distintas += !fetch[w] && microcodigo[w] != e.microcodigo[w];
@@ -371,7 +374,10 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
         const EntradaShader& e = d.entradas[indice];
         d.temporal.assign(microcodigo.begin(), microcodigo.end());
         for (const ElementoVertice& el : e.elementos) {
-          for (size_t j = 0; j < 3; ++j) d.temporal[size_t(el.instruccion) * 3 + j] &= kFetchConserva[j];
+          for (size_t j = 0; j < 3; ++j) {
+            const size_t pos = size_t(el.instruccion) * 3 + j;
+            if (pos < d.temporal.size()) d.temporal[pos] &= kFetchConserva[j];
+          }
         }
         if (d.temporal == e.microcodigo) {
           elegido = &e;
@@ -387,7 +393,10 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
           const EntradaShader& e = d.entradas[indice];
           std::vector<bool> fetch(microcodigo.size(), false);
           for (const ElementoVertice& el : e.elementos) {
-            for (size_t j = 0; j < 3; ++j) fetch[size_t(el.instruccion) * 3 + j] = true;
+            for (size_t j = 0; j < 3; ++j) {
+              const size_t pos = size_t(el.instruccion) * 3 + j;
+              if (pos < fetch.size()) fetch[pos] = true;
+            }
           }
           size_t distintas = 0;
           for (size_t w = 0; w < microcodigo.size() && distintas <= mejor; ++w) {

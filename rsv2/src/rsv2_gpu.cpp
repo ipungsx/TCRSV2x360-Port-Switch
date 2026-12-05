@@ -1752,29 +1752,31 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   void DrawTraceLine(bool drawn, const char* why = nullptr) {
     namespace g = rex::graphics;
     if (draw_trace_n_ >= draw_trace_cap_) return;
+    const uint32_t color_mask = Register(g::XE_GPU_REG_RB_COLOR_MASK);
+    if (!telemetry_ && (!vs_ || color_mask == 0) && draw_trace_n_ >= 24) return;
     const uint32_t init = Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR);
     REXLOG_INFO("[draws] {:3} prim {} n {} vs {} ps {} c0 {:03X}/f{} z {:03X} mask {:04X} blend0 {:08X} colorctl {:08X} "
                 "depthctl {:08X} stencil {:08X} mode {} pitch {} msaa {} -> {}",
                 draw_trace_n_++, init & 0x3F, init >> 16, vs_ ? int(vs_->numero) : -1, ps_ ? int(ps_->numero) : -1,
                 Register(g::XE_GPU_REG_RB_COLOR_INFO) & 0xFFF, (Register(g::XE_GPU_REG_RB_COLOR_INFO) >> 16) & 0xF,
                 Register(g::XE_GPU_REG_RB_DEPTH_INFO) & 0xFFF,
-                Register(g::XE_GPU_REG_RB_COLOR_MASK), Register(g::XE_GPU_REG_RB_BLENDCONTROL0),
+                color_mask, Register(g::XE_GPU_REG_RB_BLENDCONTROL0),
                 Register(g::XE_GPU_REG_RB_COLORCONTROL), Register(g::XE_GPU_REG_RB_DEPTHCONTROL),
                 Register(g::XE_GPU_REG_RB_STENCILREFMASK), Register(g::XE_GPU_REG_RB_MODECONTROL) & 0x7,
                 Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, (Register(g::XE_GPU_REG_RB_SURFACE_INFO) >> 16) & 0x3,
                 why ? why : drawn ? "drawn" : "REJECTED by the renderer");
-    // The viewport as the game set it (condemned: what scales its menus, which look zoomed): VTE_CNTL, scale and offset
-    // per axis, the window offset and scissor, and the clip control.
     {
       auto f = [&](uint32_t r) { const uint32_t v = Register(r); float x; std::memcpy(&x, &v, 4); return x; };
       REXLOG_INFO("[draws]       vte {:03X} x {:.1f}*+{:.1f} y {:.1f}*+{:.1f} z {:.3f}*+{:.3f} window {:08X} scissor "
-                  "{:08X}-{:08X} clip {:08X} sc_mode {:08X}",
+                  "{:08X}-{:08X} clip {:08X} sc_mode {:08X} bools {:08X}/{:08X} ps_c0 ({:.2f},{:.2f},{:.2f},{:.2f})",
                   Register(g::XE_GPU_REG_PA_CL_VTE_CNTL), f(g::XE_GPU_REG_PA_CL_VPORT_XSCALE),
                   f(g::XE_GPU_REG_PA_CL_VPORT_XOFFSET), f(g::XE_GPU_REG_PA_CL_VPORT_YSCALE),
                   f(g::XE_GPU_REG_PA_CL_VPORT_YOFFSET), f(g::XE_GPU_REG_PA_CL_VPORT_ZSCALE),
                   f(g::XE_GPU_REG_PA_CL_VPORT_ZOFFSET), Register(g::XE_GPU_REG_PA_SC_WINDOW_OFFSET),
                   Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL), Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR),
-                  Register(g::XE_GPU_REG_PA_CL_CLIP_CNTL), Register(g::XE_GPU_REG_PA_SU_SC_MODE_CNTL));
+                  Register(g::XE_GPU_REG_PA_CL_CLIP_CNTL), Register(g::XE_GPU_REG_PA_SU_SC_MODE_CNTL),
+                  Register(0x4900), Register(0x4904),
+                  f(0x4400), f(0x4401), f(0x4402), f(0x4403));
     }
     // Polygon offset (Condemned's view models: the hand and the phone's keypad draw with it).
     if (Register(g::XE_GPU_REG_PA_SU_SC_MODE_CNTL) & 0x3800) {
@@ -1826,7 +1828,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                   "fetch0 {:08X} {:08X}",
                   frame_.draws, frame_.predicated_skipped, trace_pass_, Register(0x4800), Register(0x4801));
       tracing_ = false;
-      ++traces_done_;
+      if (telemetry_ || frame_.draws >= 300) ++traces_done_;
       next_trace_ = now + std::chrono::seconds(std::max(REXCVAR_GET(rsv2_traza_cada_s), 1));
     } else if (((telemetry_ && traces_done_ < uint32_t(std::max(REXCVAR_GET(rsv2_trazas_max), 0)) && frame_.draws >= 800 &&
                  now >= next_trace_ && now - first_swap_ >= std::chrono::seconds(60)) ||
@@ -1841,13 +1843,14 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // Per-draw trace of a light frame (loading screens, menus: the interface), with telemetry.
     if (draw_tracing_) {
       draw_tracing_ = false;
+      if (!telemetry_ && frame_.draws < 300 && draw_traces_ > 0) --draw_traces_;
       REXLOG_INFO("[draws] end of the traced frame");
     } else if ((telemetry_ && draw_traces_ < 8 && frame_.draws >= 10 && frame_.draws <= 400 && now >= next_draw_trace_) ||
                (!telemetry_ && draw_traces_ == 0 && frame_.draws >= 300)) {
       draw_tracing_ = true;
       ++draw_traces_;
       draw_trace_n_ = 0;
-      draw_trace_cap_ = telemetry_ ? 400 : 120;
+      draw_trace_cap_ = telemetry_ ? 400 : 250;
       next_draw_trace_ = now + std::chrono::seconds(20);
       REXLOG_INFO("[draws] trace {} of a {} frame ({} draws in the previous one)", draw_traces_,
                   telemetry_ ? "light" : "3D", frame_.draws);
