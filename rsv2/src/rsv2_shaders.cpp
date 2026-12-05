@@ -403,7 +403,7 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
             segundo = distintas;
           }
         }
-        if (candidato && mejor <= std::max<size_t>(3, microcodigo.size() / 8) && mejor < segundo) {
+        if (candidato && mejor <= std::max<size_t>(3, microcodigo.size() / 8) && (mejor == 0 || mejor < segundo)) {
           elegido = candidato;
           parecido = true;
           if (d.avisos_parecido++ < kMaxAvisos) {
