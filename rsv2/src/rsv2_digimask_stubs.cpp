@@ -292,3 +292,13 @@ REX_EXTERN(sub_82668210) {
   sub_8297CDA8(ctx, base);
 }
 
+// Leaf virtual getter at 0x82E86BD0 (22 vtable slots, no .pdata entry): writes two fields of the
+// object at [r3+0x270] to *r4 and *r5, -1 each when that object is null, and returns 1.
+REX_EXTERN(sub_82E86BD0) {
+  const uint32_t obj = REX_LOAD_U32(ctx.r3.u32 + 0x270);
+  REX_STORE_U32(ctx.r4.u32, obj ? REX_LOAD_U32(obj + 0x2A8) : 0xFFFFFFFFu);
+  ctx.r11.u64 = obj ? REX_LOAD_U32(obj + 0x2AC) : 0xFFFFFFFFull;
+  REX_STORE_U32(ctx.r5.u32, ctx.r11.u32);
+  ctx.r3.u64 = 1;
+}
+
