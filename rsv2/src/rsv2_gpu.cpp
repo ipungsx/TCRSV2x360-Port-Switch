@@ -1769,7 +1769,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     {
       auto f = [&](uint32_t r) { const uint32_t v = Register(r); float x; std::memcpy(&x, &v, 4); return x; };
       REXLOG_INFO("[draws]       vte {:03X} x {:.1f}*+{:.1f} y {:.1f}*+{:.1f} z {:.3f}*+{:.3f} window {:08X} scissor "
-                  "{:08X}-{:08X} clip {:08X} sc_mode {:08X} bools {:08X}/{:08X} ps_c0 ({:.2f},{:.2f},{:.2f},{:.2f})",
+                  "{:08X}-{:08X} clip {:08X} sc_mode {:08X} bools {:08X}/{:08X} ps_c70 ({:.2f},{:.2f},{:.2f},{:.2f}) "
+                  "ps_c71 ({:.2f},{:.2f},{:.2f}) vs_c12 ({:.2f},{:.2f},{:.2f})",
                   Register(g::XE_GPU_REG_PA_CL_VTE_CNTL), f(g::XE_GPU_REG_PA_CL_VPORT_XSCALE),
                   f(g::XE_GPU_REG_PA_CL_VPORT_XOFFSET), f(g::XE_GPU_REG_PA_CL_VPORT_YSCALE),
                   f(g::XE_GPU_REG_PA_CL_VPORT_YOFFSET), f(g::XE_GPU_REG_PA_CL_VPORT_ZSCALE),
@@ -1777,7 +1778,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                   Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL), Register(g::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR),
                   Register(g::XE_GPU_REG_PA_CL_CLIP_CNTL), Register(g::XE_GPU_REG_PA_SU_SC_MODE_CNTL),
                   Register(0x4900), Register(0x4904),
-                  f(0x4400), f(0x4401), f(0x4402), f(0x4403));
+                  f(0x4518), f(0x4519), f(0x451A), f(0x451B),
+                  f(0x451C), f(0x451D), f(0x451E),
+                  f(0x4030), f(0x4031), f(0x4032));
     }
     // Polygon offset (Condemned's view models: the hand and the phone's keypad draw with it).
     if (Register(g::XE_GPU_REG_PA_SU_SC_MODE_CNTL) & 0x3800) {
@@ -1797,7 +1800,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                   (w1 >> 13) & 1, (w2 & 0xFF) * 4, ((w2 >> 8) & 0x7FFFFF) * 4);
     }
     // The pixel shader's textures: fetch constant of each sampler (base, format, size, dimension, swizzle, signs).
-    for (size_t i = 0; ps_ && i < ps_->samplers.size() && i < 4; ++i) {
+    for (size_t i = 0; ps_ && i < ps_->samplers.size() && i < 8; ++i) {
       const uint32_t reg = ps_->samplers[i].registro;
       if (reg >= 32) continue;
       const uint32_t* f = &registers_[0x4800 + reg * 6];
@@ -1851,7 +1854,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       draw_tracing_ = true;
       ++draw_traces_;
       draw_trace_n_ = 0;
-      draw_trace_cap_ = telemetry_ ? 400 : 250;
+      draw_trace_cap_ = telemetry_ ? 400 : 16;
       next_draw_trace_ = now + std::chrono::seconds(20);
       REXLOG_INFO("[draws] trace {} of a {} frame ({} draws in the previous one)", draw_traces_,
                   telemetry_ ? "light" : "3D", frame_.draws);

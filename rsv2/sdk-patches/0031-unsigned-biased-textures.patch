@@ -1,0 +1,204 @@
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -129,6 +129,87 @@
+   return DkImageFormat_None;
+ }
+ 
++// Xenos kUnsignedBiased (sign == 2) maps [0,1] -> [-1,+1], which RGBA8_Snorm represents via u ^ 0x80.
++bool TieneSesgo(uint32_t signos) {
++  for (uint32_t c = 0; c < 4; ++c) {
++    if (((signos >> (c * 2)) & 0x3) == 2) return true;
++  }
++  return false;
++}
++
++inline uint8_t CanalASnorm(uint8_t u, uint32_t signo) {
++  if (signo == 2) return uint8_t(u ^ 0x80u);
++  if (signo == 1) return u;
++  return uint8_t(u >> 1);
++}
++
++inline void Expandir565(uint16_t p, uint8_t out[4]) {
++  const uint32_t r = (p >> 11) & 0x1Fu, g = (p >> 5) & 0x3Fu, b = p & 0x1Fu;
++  out[0] = uint8_t((r << 3) | (r >> 2));
++  out[1] = uint8_t((g << 2) | (g >> 4));
++  out[2] = uint8_t((b << 3) | (b >> 2));
++  out[3] = 255;
++}
++
++void DecodificarRgb565Snorm(const uint8_t* src, uint32_t w, uint32_t h, uint32_t signos, uint8_t* dst) {
++  const uint32_t s[4] = {signos & 3u, (signos >> 2) & 3u, (signos >> 4) & 3u, (signos >> 6) & 3u};
++  const size_t n = size_t(w) * h;
++  for (size_t i = 0; i < n; ++i) {
++    uint16_t p;
++    std::memcpy(&p, src + i * 2, 2);
++    uint8_t c[4];
++    Expandir565(p, c);
++    for (uint32_t k = 0; k < 4; ++k) dst[i * 4 + k] = CanalASnorm(c[k], s[k]);
++  }
++}
++
++void DecodificarRgba8Snorm(const uint8_t* src, uint32_t w, uint32_t h, uint32_t signos, uint8_t* dst) {
++  const uint32_t s[4] = {signos & 3u, (signos >> 2) & 3u, (signos >> 4) & 3u, (signos >> 6) & 3u};
++  const size_t n = size_t(w) * h;
++  for (size_t i = 0; i < n; ++i) {
++    for (uint32_t k = 0; k < 4; ++k) dst[i * 4 + k] = CanalASnorm(src[i * 4 + k], s[k]);
++  }
++}
++
++void DecodificarBc1Snorm(const uint8_t* src, uint32_t w, uint32_t h, uint32_t signos, uint8_t* dst) {
++  const uint32_t s[4] = {signos & 3u, (signos >> 2) & 3u, (signos >> 4) & 3u, (signos >> 6) & 3u};
++  const uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
++  for (uint32_t ty = 0; ty < by; ++ty) {
++    for (uint32_t tx = 0; tx < bx; ++tx) {
++      const uint8_t* blk = src + (size_t(ty) * bx + tx) * 8;
++      uint16_t c0, c1;
++      uint32_t bits;
++      std::memcpy(&c0, blk, 2);
++      std::memcpy(&c1, blk + 2, 2);
++      std::memcpy(&bits, blk + 4, 4);
++      uint8_t pal[4][4];
++      Expandir565(c0, pal[0]);
++      Expandir565(c1, pal[1]);
++      if (c0 > c1) {
++        for (int k = 0; k < 3; ++k) {
++          pal[2][k] = uint8_t((2u * pal[0][k] + pal[1][k] + 1u) / 3u);
++          pal[3][k] = uint8_t((pal[0][k] + 2u * pal[1][k] + 1u) / 3u);
++        }
++        pal[2][3] = pal[3][3] = 255;
++      } else {
++        for (int k = 0; k < 3; ++k) {
++          pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2u);
++          pal[3][k] = 0;
++        }
++        pal[2][3] = 255;
++        pal[3][3] = 0;
++      }
++      for (uint32_t py = 0; py < 4 && ty * 4 + py < h; ++py) {
++        for (uint32_t px = 0; px < 4 && tx * 4 + px < w; ++px) {
++          const uint32_t idx = (bits >> ((py * 4 + px) * 2)) & 3u;
++          uint8_t* out = dst + (size_t(ty * 4 + py) * w + (tx * 4 + px)) * 4;
++          for (uint32_t k = 0; k < 4; ++k) out[k] = CanalASnorm(pal[idx][k], s[k]);
++        }
++      }
++    }
++  }
++}
++
+ }  // namespace
+ 
+ // Same host formats as the Vulkan backend (FormatoTexturaDe), as deko3d formats.
+@@ -665,8 +746,11 @@
+     Avisar(400 + formato, "formato de textura todavia no soportado: se usa una vacia");
+     return VaciaDe(tipo_shader);
+   }
+-  const DkImageFormat formato_vista = FormatoVistaSigno(tf.formato, signos);
+-  if (signos && formato_vista == DkImageFormat_None) {
++  const bool sesgar_a_snorm = !volumen && TieneSesgo(signos) &&
++                              (tf.formato == DkImageFormat_RGB565_Unorm || tf.formato == DkImageFormat_RGBA_BC1 ||
++                               tf.formato == DkImageFormat_RGBA8_Unorm);
++  const DkImageFormat formato_vista = sesgar_a_snorm ? DkImageFormat_None : FormatoVistaSigno(tf.formato, signos);
++  if (signos && !sesgar_a_snorm && formato_vista == DkImageFormat_None) {
+     Avisar(31, "texturas con signo o gamma mezclados o sesgados: se leen sin signo");
+   }
+   // size_2d: 13 + 13 bits; size_3d: 11 + 11 + 10 bits (xenos.h).
+@@ -894,15 +978,20 @@
+     const uint32_t alto_host = tf.bloque > 1 ? (alto + 3) & ~uint32_t(3) : alto;
+     const uint32_t niveles = std::min(nivel_max + 1, Log2Suelo(std::max(ancho_host, alto_host)) + 1);
+     if (!CrearImagen(textura.imagen, cubo ? DkImageType_Cubemap : volumen ? DkImageType_3D : DkImageType_2D,
+-                     tf.formato, ancho_host, alto_host, volumen ? fondo : 1, niveles, 0, "textura")) {
++                     sesgar_a_snorm ? DkImageFormat_RGBA8_Snorm : tf.formato, ancho_host, alto_host,
++                     volumen ? fondo : 1, niveles, 0, "textura")) {
+       texturas_.erase(clave);
+       Avisar(32, "no se pudo crear una textura");
+       return VaciaDe(tipo_shader);
+     }
+     for (uint32_t n = 0; n < niveles; ++n) {
+-      textura.bytes += uint64_t((std::max(ancho_host >> n, 1u) + tf.bloque - 1) / tf.bloque) *
+-                       ((std::max(alto_host >> n, 1u) + tf.bloque - 1) / tf.bloque) * tf.bytes * capas *
+-                       (fondo ? fondo : 1);
++      if (sesgar_a_snorm) {
++        textura.bytes += uint64_t(std::max(ancho_host >> n, 1u)) * std::max(alto_host >> n, 1u) * 4 * capas;
++      } else {
++        textura.bytes += uint64_t((std::max(ancho_host >> n, 1u) + tf.bloque - 1) / tf.bloque) *
++                         ((std::max(alto_host >> n, 1u) + tf.bloque - 1) / tf.bloque) * tf.bytes * capas *
++                         (fondo ? fondo : 1);
++      }
+     }
+     bytes_texturas_ += textura.bytes;
+     ++texturas_creadas_;
+@@ -1120,33 +1209,65 @@
+   if (orden && (tf.unidad_orden == 2 || tf.unidad_orden == 4)) {
+     CambiarOrdenBytes(temporal_.data(), temporal_.size(), tf.unidad_orden, orden);
+   }
++  const uint8_t* datos_subida = temporal_.data();
++  size_t bytes_subida = bytes_datos;
++  std::vector<uint8_t> snorm;
++  if (sesgar_a_snorm) {
++    std::array<size_t, 16> desp_snorm{};
++    size_t total_snorm = 0;
++    for (uint32_t n = 0; n < img.niveles; ++n) {
++      const uint32_t nw = std::max(img.ancho >> n, 1u), nh = std::max(img.alto >> n, 1u);
++      desp_snorm[n] = total_snorm;
++      total_snorm += size_t(nw) * nh * 4 * capas;
++    }
++    snorm.resize(total_snorm);
++    for (uint32_t n = 0; n < img.niveles; ++n) {
++      const uint32_t nw = std::max(img.ancho >> n, 1u), nh = std::max(img.alto >> n, 1u);
++      const size_t dst_capa = size_t(nw) * nh * 4;
++      for (uint32_t c = 0; c < capas; ++c) {
++        const uint8_t* src = temporal_.data() + desplazamiento_nivel[n] + bytes_capa_nivel[n] * c;
++        uint8_t* dst = snorm.data() + desp_snorm[n] + dst_capa * c;
++        if (tf.formato == DkImageFormat_RGB565_Unorm) {
++          DecodificarRgb565Snorm(src, nw, nh, signos, dst);
++        } else if (tf.formato == DkImageFormat_RGBA_BC1) {
++          DecodificarBc1Snorm(src, nw, nh, signos, dst);
++        } else {
++          DecodificarRgba8Snorm(src, nw, nh, signos, dst);
++        }
++      }
++      desplazamiento_nivel[n] = desp_snorm[n];
++    }
++    datos_subida = snorm.data();
++    bytes_subida = total_snorm;
++  }
+   // To the upload ring (it may move on to the next slot: the copies and the descriptors go with the slot they were
+   // recorded in, and this texture's draws come after).
+-  const deko::Subida subida = Reservar(uint32_t(bytes_datos), 256);
++  const deko::Subida subida = Reservar(uint32_t(bytes_subida), 256);
+   if (!subida) {
+     Avisar(13, "textura mayor que el anillo de subida");
+     return textura.con_contenido ? ranura : VaciaDe(tipo_shader);
+   }
+-  std::memcpy(subida.cpu, temporal_.data(), bytes_datos);
++  std::memcpy(subida.cpu, datos_subida, bytes_subida);
+   DkCmdBuf previos = nucleo_.ComandosPrevios();
+   for (uint32_t n = 0; n < img.niveles; ++n) {
+-    const uint32_t bx_host = (std::max(img.ancho >> n, 1u) + tf.bloque - 1) / tf.bloque;
+-    const uint32_t by_host = (std::max(img.alto >> n, 1u) + tf.bloque - 1) / tf.bloque;
++    const uint32_t nw = std::max(img.ancho >> n, 1u), nh = std::max(img.alto >> n, 1u);
++    const uint32_t bx_host = (nw + tf.bloque - 1) / tf.bloque;
++    const uint32_t by_host = (nh + tf.bloque - 1) / tf.bloque;
+     DkImageView vista;
+     dkImageViewDefaults(&vista, &img.imagen);
+     vista.mipLevelOffset = uint8_t(n);
+     // Layers (cube faces, 3D slices) by the rectangle's z; rows and layers in bytes of the upload.
+-    const uint32_t fila = bx_host * tf.bytes;
+-    const DkCopyBuf origen = {subida.gpu + desplazamiento_nivel[n], fila, fila * by_host};
+-    const DkImageRect rect = {0, 0, 0, std::max(img.ancho >> n, 1u), std::max(img.alto >> n, 1u),
+-                              volumen ? fondo : capas};
++    const uint32_t fila = sesgar_a_snorm ? nw * 4 : bx_host * tf.bytes;
++    const uint32_t alto_copia = sesgar_a_snorm ? nh : by_host;
++    const DkCopyBuf origen = {subida.gpu + desplazamiento_nivel[n], fila, fila * alto_copia};
++    const DkImageRect rect = {0, 0, 0, nw, nh, volumen ? fondo : capas};
+     dkCmdBufCopyBufferToImage(previos, &origen, &vista, &rect, 0);
+   }
+   textura.con_contenido = true;
+   textura.intervalo = 1;
+   textura.siguiente = fotograma_ + 1;
+   ++texturas_subidas_;
+-  bytes_subidos_ += bytes_datos;
++  bytes_subidos_ += bytes_subida;
+   return listo();
+ }
+ 

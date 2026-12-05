@@ -41,7 +41,7 @@ endif()
 target_include_directories(rsv2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
                            ${REXSDK_DIR}/thirdparty/xxHash)
 
-set(RSV2_VERSION "0.1.10")
+set(RSV2_VERSION "0.1.11")
 execute_process(COMMAND git rev-parse --short=10 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 OUTPUT_VARIABLE RSV2_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT RSV2_COMMIT)
