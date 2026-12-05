@@ -302,3 +302,11 @@ REX_EXTERN(sub_82E86BD0) {
   ctx.r3.u64 = 1;
 }
 
+// Massive Inc. in-game ad server lookup: XamEnumerate leaves item count uninitialized and walks off the stack.
+REX_EXTERN(sub_83444680);
+REX_EXTERN(sub_834472F0) {
+  sub_83444680(ctx, base);
+  ctx.r3.u64 = 0;
+}
+
+

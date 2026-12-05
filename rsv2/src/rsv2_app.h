@@ -40,6 +40,7 @@ REXCVAR_DEFINE_STRING(rsv2_game_dir, "", "RSV2", "Extracted disc folder. Empty: 
 
 extern "C" void sub_82668210(PPCContext& ctx, uint8_t* base);
 extern "C" void sub_82E86BD0(PPCContext& ctx, uint8_t* base);
+extern "C" void sub_834472F0(PPCContext& ctx, uint8_t* base);
 
 class Rsv2App : public rex::ReXApp {
  public:
@@ -99,6 +100,7 @@ class Rsv2App : public rex::ReXApp {
     if (auto* mem = runtime() ? runtime()->memory() : nullptr) {
       mem->SetFunction(0x82668210, sub_82668210);
       mem->SetFunction(0x82E86BD0, sub_82E86BD0);
+      mem->SetFunction(0x834472F0, sub_834472F0);
     }
     rsv2::cpu::Configurar();
     rsv2::menu::Instalar();

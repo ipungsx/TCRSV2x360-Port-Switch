@@ -1258,14 +1258,14 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     if (!vs_) {
       ++sin_vs_;
       // A real draw whose VS was not identified (not a Direct3D clear): which microcode, once each.
-      if (!msaa && unknown_vs_logged_.size() < 16) {
+      if (unknown_vs_logged_.size() < 32) {
         const uint64_t key = XXH3_64bits(vs_microcode_.data(), vs_microcode_.size() * sizeof(uint32_t));
         if (unknown_vs_logged_.insert(key).second) {
           REXLOG_WARN("[gpu] draw skipped, VS not identified: microcode {:016X} ({} words, first {:08X} {:08X} "
-                      "{:08X}), target c0 {:08X} pitch {}, PS n{}",
+                      "{:08X}), target c0 {:08X} pitch {} msaa {}, PS n{}",
                       key, vs_microcode_.size(), vs_microcode_.size() > 0 ? vs_microcode_[0] : 0,
                       vs_microcode_.size() > 1 ? vs_microcode_[1] : 0, vs_microcode_.size() > 2 ? vs_microcode_[2] : 0,
-                      Register(g::XE_GPU_REG_RB_COLOR_INFO), Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF,
+                      Register(g::XE_GPU_REG_RB_COLOR_INFO), Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF, msaa,
                       ps_ ? int(ps_->numero) : -1);
         }
       }
