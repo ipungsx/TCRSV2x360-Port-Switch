@@ -1,0 +1,4 @@
+# Tom Clancy's Rainbow Six: Vegas 2 function hints (retail default.xex, Title ID 55530807).
+[functions]
+# Leaf function 0x82D72C88..0x82D72CE4: analysis split the second branch at 0x82D72CD4, leaving `beq 0x82D72CCC` unresolved.
+0x82D72C88 = { size = 0x60 }

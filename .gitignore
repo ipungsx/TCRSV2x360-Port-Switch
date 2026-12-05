@@ -1,0 +1,51 @@
+# Nothing derived from the game is ever committed: its files, the code generated from default.xex, and the
+# binaries built from that code.
+
+# --- Game files ---------------------------------------------------------------
+assets/
+game/
+rom/
+*.xex
+*.xexp
+*.iso
+*.bin
+*.big
+*.bun
+*.viv
+*.dslib
+shaders_dump/
+shaders_out/
+*.xxx
+*.upk
+*.lin
+*.bik
+*.SB4
+*.shaders
+*.rsmx
+*.dll
+*.dds
+*.xpr
+*.xzp
+
+# --- Generated from the game --------------------------------------------------
+generated/
+
+# --- Build output -------------------------------------------------------------
+out/
+build/
+*.nro
+rsv2_manifest.toml
+*.nacp
+*.elf
+*.o
+*.obj
+*.a
+*.log
+*.err
+
+# --- Tools --------------------------------------------------------------------
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+.DS_Store

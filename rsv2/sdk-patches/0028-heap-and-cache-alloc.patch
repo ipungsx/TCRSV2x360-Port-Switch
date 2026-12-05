@@ -1,0 +1,35 @@
+diff --git a/src/ui/runtime_switch.cpp b/src/ui/runtime_switch.cpp
+index 1111111..2222222 100644
+--- a/src/ui/runtime_switch.cpp
++++ b/src/ui/runtime_switch.cpp
+@@ -92,7 +92,7 @@
+  * at 506 MB), the host thread stacks (16 MB each) and Mesa, GPU memory included.
+  * How much of it the GPU uses shows in Vulkan's memory budget.
+  */
+-size_t __nx_heap_size = 1024ull * 1024 * 1024;  /* see below */
++size_t __nx_heap_size = 1408ull * 1024 * 1024;  /* see below */
+ 
+ /*
+  * The exception handler stack is no longer declared here.
+diff --git a/src/x360/deko/destinos.cpp b/src/x360/deko/destinos.cpp
+index 1111111..2222222 100644
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -423,7 +423,16 @@ RenderDk::RenderDk(deko::ProveedorDeko3d& proveedor, rex::memory::Memory* memori
+     if (!f) {
+       continue;
+     }
+-    std::vector<uint8_t> datos((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++    f.seekg(0, std::ios::end);
++    const std::streamoff sz = f.tellg();
++    if (sz <= 0) {
++      continue;
++    }
++    f.seekg(0, std::ios::beg);
++    std::vector<uint8_t> datos(static_cast<size_t>(sz));
++    if (!f.read(reinterpret_cast<char*>(datos.data()), sz)) {
++      continue;
++    }
+     deko::CacheDksh leida;
+     if (!leida.Cargar(datos, motivo)) {
+       REXLOG_WARN("[deko3d] cache de DKSH {} no se usa: {}", ruta.string(), motivo);

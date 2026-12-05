@@ -1,0 +1,14 @@
+# ReXGlue v0.10.0 manifest for Tom Clancy's Rainbow Six: Vegas 2 (Xbox 360, retail default.xex).
+# rsv2/tools/codegen.sh fills in the paths.
+
+[project]
+name = "rsv2"
+sdk_version = "0.10.0"
+game_root = "@GAME@"
+
+[entrypoint]
+file_path = "@XEX@"
+out_directory_path = "generated/default"
+includes = ["rsv2_functions.toml", "rsv2_leaf_functions.toml"]
+setjmp_address = 0x830EE080
+longjmp_address = 0x830EDB10

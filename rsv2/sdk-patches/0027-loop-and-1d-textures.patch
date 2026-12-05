@@ -1,0 +1,79 @@
+diff -uN -r a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+--- a/src/x360/deko/dibujos.cpp	2026-12-05 02:03:28.695010785 +0000
++++ b/src/x360/deko/dibujos.cpp	2026-12-05 02:04:50.397055956 +0000
+@@ -1583,6 +1583,8 @@
+       ++dibujos_z_temprana_;
+     }
+   }
++  // Xenos dynamic loop constants (SHADER_CONSTANT_LOOP_00..31, 0x4908..0x4927) live in bytes 0..127.
++  std::memcpy(compartidas, &r[kRegBooleanos + 8], 32 * sizeof(uint32_t));
+   compartidas[64] = (r[kRegBooleanos] & 0xFFFF) | ((r[kRegBooleanos + 4] & 0xFFFF) << 16);
+   compartidas[65] = 0;  // g_SwappedTexcoords
+   if (!(r[gr::XE_GPU_REG_PA_SU_VTX_CNTL] & 0x1)) {  // PixelCenter::kD3DZero
+diff -uN -r a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+--- a/src/x360/deko/texturas.cpp	2026-12-05 02:03:28.695129133 +0000
++++ b/src/x360/deko/texturas.cpp	2026-12-05 02:04:50.397319097 +0000
+@@ -560,6 +560,7 @@
+   const uint32_t dimension = (f[5] >> 9) & 0x3;
+   bool cubo = dimension == uint32_t(xenos::DataDimension::kCube);
+   const bool volumen = dimension == uint32_t(xenos::DataDimension::k3D);
++  const bool una_dim = dimension == uint32_t(xenos::DataDimension::k1D);
+   // A cube read by a 2D fetch: on the Xenos that reads the first face (it starts at the base address with a 2D
+   // texture's layout). Dead Space 2 does it; an empty texture made what it draws invisible. Base level only (the
+   // faces' mips are laid out differently), and its own cache key.
+@@ -572,7 +573,7 @@
+   // The cube read as 2D gets the empty texture here unless nfsmw_dk_cubo_cara0 (this check gave it the empty one even
+   // when it was meant to read the face, with the "1D" warning beside the cube one). Off by default: Dead Space 2's
+   // additive glows read cubes that way, and their first face is the suspect for the dark final fight.
+-  if (dimension != uint32_t(xenos::DataDimension::k2DOrStacked) && !cubo && !volumen &&
++  if (!una_dim && dimension != uint32_t(xenos::DataDimension::k2DOrStacked) && !cubo && !volumen &&
+       !(cara0 && REXCVAR_GET(nfsmw_dk_cubo_cara0))) {
+     Avisar(30, "texturas 1D todavia no soportadas: se usa una vacia");
+     return VaciaDe(tipo_shader);
+@@ -595,7 +596,7 @@
+   const uint32_t signos = (f[0] >> 2) & 0xFF;
+   const uint32_t swizzle = (f[3] >> 1) & 0xFFF;
+   const uint32_t base = (f[1] >> 12) << 12;
+-  if (!cubo && !volumen) {
++  if (!una_dim && !cubo && !volumen) {
+     const uint32_t ancho_fetch = (f[2] & 0x1FFF) + 1, alto_fetch = ((f[2] >> 13) & 0x1FFF) + 1;
+     if (const ImagenDk* resuelta = TexturaResuelta(base & 0x1FFFFFFF, ancho_fetch, alto_fetch)) {
+       // Read taller than it is, at its own width: depth resolves stacked in memory (Dead Space 3's shadow cascades).
+@@ -669,8 +670,12 @@
+     Avisar(31, "texturas con signo o gamma mezclados o sesgados: se leen sin signo");
+   }
+   // size_2d: 13 + 13 bits; size_3d: 11 + 11 + 10 bits (xenos.h).
+-  const uint32_t ancho = volumen ? (f[2] & 0x7FF) + 1 : (f[2] & 0x1FFF) + 1;
+-  const uint32_t alto = volumen ? ((f[2] >> 11) & 0x7FF) + 1 : ((f[2] >> 13) & 0x1FFF) + 1;
++  const uint32_t ancho = una_dim ? std::min<uint32_t>((f[2] & 0xFFFFFF) + 1, 8192u)
++                       : volumen ? (f[2] & 0x7FF) + 1
++                                 : (f[2] & 0x1FFF) + 1;
++  const uint32_t alto = una_dim ? 1u
++                      : volumen ? ((f[2] >> 11) & 0x7FF) + 1
++                                : ((f[2] >> 13) & 0x1FFF) + 1;
+   const uint32_t fondo = volumen ? ((f[2] >> 22) & 0x3FF) + 1 : 0;
+   if (volumen && tf.bloque > 1) {
+     Avisar(38, "textura 3D comprimida: se usa una vacia");
+@@ -679,7 +684,9 @@
+   const uint32_t capas = cubo ? 6 : 1;
+   const uint32_t bloques_x = (ancho + tf.bloque - 1) / tf.bloque;
+   const uint32_t bloques_y = (alto + tf.bloque - 1) / tf.bloque;
+-  const uint32_t pitch_bloques = std::max<uint32_t>((((f[0] >> 22) & 0x1FF) << 5) / tf.bloque, 1);
++  const uint32_t pitch_bloques = una_dim
++      ? std::max<uint32_t>(bloques_x, 1u)
++      : std::max<uint32_t>((((f[0] >> 22) & 0x1FF) << 5) / tf.bloque, 1);
+   // Cubemap faces are consecutive: each takes its base level with rows and columns aligned to 32 blocks and the
+   // total to 4 KB (GetGuestTextureLayout).
+   const uint64_t zancada_cara =
+@@ -693,9 +700,9 @@
+   static const bool mipmaps = REXCVAR_GET(nfsmw_nativo_mipmaps);
+   const bool mosaico = (f[0] >> 31) & 0x1;
+   const uint64_t dir_base = uint64_t(base) & 0x1FFFFFFF;
+-  const uint64_t dir_mips = cara0 ? 0 : uint64_t((f[5] >> 12) & 0x1FFFF) << 12;
++  const uint64_t dir_mips = (cara0 || una_dim) ? 0 : uint64_t((f[5] >> 12) & 0x1FFFF) << 12;
+   const uint32_t nivel_empaquetado =
+-      mipmaps && !volumen && ((f[5] >> 11) & 0x1) ? NivelEmpaquetado(ancho, alto) : UINT32_MAX;
++      mipmaps && !volumen && !una_dim && ((f[5] >> 11) & 0x1) ? NivelEmpaquetado(ancho, alto) : UINT32_MAX;
+   uint32_t nivel_max = 0;
+   bool leer_base = true;
+   if (mipmaps && !volumen && dir_mips != 0) {
