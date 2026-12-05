@@ -1753,7 +1753,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     namespace g = rex::graphics;
     if (draw_trace_n_ >= draw_trace_cap_) return;
     const uint32_t color_mask = Register(g::XE_GPU_REG_RB_COLOR_MASK);
-    if (!telemetry_ && (!vs_ || color_mask == 0) && draw_trace_n_ >= 24) return;
+    const uint32_t c0_base = Register(g::XE_GPU_REG_RB_COLOR_INFO) & 0xFFF;
+    if (!telemetry_ && (!vs_ || color_mask == 0 || c0_base != 0x300)) return;
     const uint32_t init = Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR);
     REXLOG_INFO("[draws] {:3} prim {} n {} vs {} ps {} c0 {:03X}/f{} z {:03X} mask {:04X} blend0 {:08X} colorctl {:08X} "
                 "depthctl {:08X} stencil {:08X} mode {} pitch {} msaa {} -> {}",
