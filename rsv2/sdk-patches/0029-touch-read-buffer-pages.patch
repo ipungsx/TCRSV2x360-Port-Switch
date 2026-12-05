@@ -1,0 +1,18 @@
+diff --git a/src/filesystem/devices/host_path_file.cpp b/src/filesystem/devices/host_path_file.cpp
+index 15e12ce..b8fa5f2 100644
+--- a/src/filesystem/devices/host_path_file.cpp
++++ b/src/filesystem/devices/host_path_file.cpp
+@@ -708,6 +708,13 @@ bool HostPathFile::RellenarVentana(size_t byte_offset, size_t pedido, std::span<
+ X_STATUS HostPathFile::LeerDirecta(std::span<uint8_t> buffer, size_t byte_offset,
+                                    size_t* out_bytes_read) {
+   const size_t pedido = buffer.size();
++  if (pedido) {
++    volatile uint8_t* p = buffer.data();
++    for (size_t off = 0; off < pedido; off += 0x1000) {
++      p[off] = 0;
++    }
++    p[pedido - 1] = 0;
++  }
+   const int32_t trozo_mb = REXCVAR_GET(nfsmw_io_trozo_mb);
+   const size_t trozo = trozo_mb > 0 ? static_cast<size_t>(trozo_mb) * 1024u * 1024u : 0;
+ 
