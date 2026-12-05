@@ -16,7 +16,7 @@ built for the Switch with a deko3d renderer.
 > You need your own copy of the game (the retail Xbox 360 disc). This repository contains no game data and no
 > game code: the recompiled C++ is generated on your computer from your `default.xex`.
 
-**Status: 0.1.0, in progress.** Boots and runs on Switch / `switch2pc` with deko3d, loads 1,336 precompiled shaders
+**Status: 0.1.1, in progress.** Boots and runs on Switch / `switch2pc` with deko3d, loads 1,341 precompiled shaders
 (10,588 DKSH variants) from `rsv2_shaders.dslib`, and generates `achievements/names.toml` (47 achievements, 6
 languages) from `default.xex` at startup. A graphics options menu opens with ZL + ZR + Minus. Installation guide
 (in Indonesian): [INSTALL.md](INSTALL.md).
