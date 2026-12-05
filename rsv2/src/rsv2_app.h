@@ -38,6 +38,8 @@ REXCVAR_DEFINE_INT32(rsv2_gpu_portatil_mhz, 460, "RSV2",
 
 REXCVAR_DEFINE_STRING(rsv2_game_dir, "", "RSV2", "Extracted disc folder. Empty: game/ next to the executable.");
 
+extern "C" void sub_82668210(PPCContext& ctx, uint8_t* base);
+
 class Rsv2App : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -93,6 +95,9 @@ class Rsv2App : public rex::ReXApp {
   }
 
   void OnPreLaunchModule() override {
+    if (auto* mem = runtime() ? runtime()->memory() : nullptr) {
+      mem->SetFunction(0x82668210, sub_82668210);
+    }
     rsv2::cpu::Configurar();
     rsv2::menu::Instalar();
 #if defined(__SWITCH__)

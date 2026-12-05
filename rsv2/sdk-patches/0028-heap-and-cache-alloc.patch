@@ -7,7 +7,7 @@ index 1111111..2222222 100644
   * How much of it the GPU uses shows in Vulkan's memory budget.
   */
 -size_t __nx_heap_size = 1024ull * 1024 * 1024;  /* see below */
-+size_t __nx_heap_size = 1408ull * 1024 * 1024;  /* see below */
++size_t __nx_heap_size = 2048ull * 1024 * 1024;  /* see below */
  
  /*
   * The exception handler stack is no longer declared here.

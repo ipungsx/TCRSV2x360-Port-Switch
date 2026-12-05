@@ -270,3 +270,25 @@ REX_EXTERN(__imp__XUsbcamReadFrame) {
   LogOnce("XUsbcamReadFrame", logged);
   ctx.r3.u64 = 0;
 }
+
+// Leaf virtual method at 0x82668210 (called indirectly from sub_826680A8 via vtable+0x5EC).
+REX_EXTERN(sub_8297CDA8);
+REX_EXTERN(sub_82668210) {
+  ctx.cr6.compare<int32_t>(ctx.r4.s32, 0, ctx.xer);
+  if (ctx.cr6.eq) {
+    ctx.r4.u64 = REX_LOAD_U32(ctx.r3.u32 + 0x294);
+  } else {
+    ctx.r4.u64 = REX_LOAD_U32(ctx.r3.u32 + 0x298);
+  }
+  ctx.cr6.compare<uint32_t>(ctx.r4.u32, 0, ctx.xer);
+  if (ctx.cr6.eq) return;
+  ctx.r11.u64 = 0x838B0000ull;
+  ctx.r9.s64 = 0;
+  ctx.r10.u64 = 0x838B0814ull;
+  ctx.r8.s64 = 0;
+  ctx.r7.s64 = 0;
+  ctx.r6.s64 = 1;
+  ctx.r5.s64 = 4;
+  sub_8297CDA8(ctx, base);
+}
+
