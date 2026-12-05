@@ -21,7 +21,7 @@
 #include <string>
 #include <unordered_set>
 
-REXCVAR_DEFINE_BOOL(rsv2_shader_dump, true, "RSV2",
+REXCVAR_DEFINE_BOOL(rsv2_shader_dump, false, "RSV2",
                     "Write every shader container the game creates to shaders_dump/ next to the executable.");
 
 namespace {

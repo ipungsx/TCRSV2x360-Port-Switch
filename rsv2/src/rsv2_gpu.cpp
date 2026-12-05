@@ -1828,8 +1828,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       tracing_ = false;
       ++traces_done_;
       next_trace_ = now + std::chrono::seconds(std::max(REXCVAR_GET(rsv2_traza_cada_s), 1));
-    } else if (telemetry_ && traces_done_ < uint32_t(std::max(REXCVAR_GET(rsv2_trazas_max), 0)) && frame_.draws >= 800 &&
-               now >= next_trace_ && now - first_swap_ >= std::chrono::seconds(60)) {
+    } else if (((telemetry_ && traces_done_ < uint32_t(std::max(REXCVAR_GET(rsv2_trazas_max), 0)) && frame_.draws >= 800 &&
+                 now >= next_trace_ && now - first_swap_ >= std::chrono::seconds(60)) ||
+                (!telemetry_ && traces_done_ == 0 && frame_.draws >= 300))) {
       tracing_ = true;
       trace_lines_ = 0;
       trace_pass_ = 0;
@@ -1841,13 +1842,15 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     if (draw_tracing_) {
       draw_tracing_ = false;
       REXLOG_INFO("[draws] end of the traced frame");
-    } else if (telemetry_ && draw_traces_ < 8 && frame_.draws >= 10 && frame_.draws <= 400 && now >= next_draw_trace_) {
+    } else if ((telemetry_ && draw_traces_ < 8 && frame_.draws >= 10 && frame_.draws <= 400 && now >= next_draw_trace_) ||
+               (!telemetry_ && draw_traces_ == 0 && frame_.draws >= 300)) {
       draw_tracing_ = true;
       ++draw_traces_;
       draw_trace_n_ = 0;
-      draw_trace_cap_ = 400;
+      draw_trace_cap_ = telemetry_ ? 400 : 120;
       next_draw_trace_ = now + std::chrono::seconds(20);
-      REXLOG_INFO("[draws] trace {} of a light frame ({} draws in the previous one)", draw_traces_, frame_.draws);
+      REXLOG_INFO("[draws] trace {} of a {} frame ({} draws in the previous one)", draw_traces_,
+                  telemetry_ ? "light" : "3D", frame_.draws);
     }
     if (first_swap_ == Clock::time_point{}) first_swap_ = now;
     frame_ = {};
