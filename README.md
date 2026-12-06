@@ -13,6 +13,13 @@ The game executable (`default.xex`) is statically recompiled from PowerPC to C++
 > [!NOTE]
 > You need your own retail Xbox 360 copy of *Tom Clancy's Rainbow Six: Vegas 2*. This repository contains no copyrighted game assets or game code.
 
+## Preview
+
+<p>
+  <img src="docs/preview_menu.jpg" alt="Main menu running on Nintendo Switch" width="420" />
+  <img src="docs/preview_gameplay.jpg" alt="In-game cover gameplay running on Nintendo Switch" width="420" />
+</p>
+
 ## Installation (From Release)
 
 1. Download the latest `rsv2-nx-v*.zip` archive from the [Releases](https://github.com/ipungsx/RSV2-Port-Switch/releases) page and extract the `switch/` folder to the root of your microSD card.
