@@ -1283,8 +1283,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // Diagnostics (Report): formats and primitive types of what is sent.
     const uint32_t mask = Register(rex::graphics::XE_GPU_REG_RB_COLOR_MASK);
     // The 2x-MSAA tile Z-prepass writes depth only; the opaque color pass follows with zWrite=1 and GEQUAL,
-    // so skipping it avoids Z-prepass vs color-pass depth mismatches on Z24S8.
-    if (msaa == 1 && (depth_only || (mask & 0xF) == 0)) {
+    // so skipping it avoids Z-prepass vs color-pass depth mismatches on Z24S8 while keeping stencil passes.
+    const bool stencil_enable = (Register(g::XE_GPU_REG_RB_DEPTHCONTROL) & 0x1) != 0;
+    if (msaa == 1 && !stencil_enable && (depth_only || (mask & 0xF) == 0)) {
       return;
     }
     static constexpr uint32_t kColorInfo[4] = {

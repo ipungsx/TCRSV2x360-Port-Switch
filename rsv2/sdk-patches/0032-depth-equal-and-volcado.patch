@@ -1,0 +1,28 @@
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -1731,7 +1731,12 @@
+       const uint32_t d = control_profundidad;
+       ds.depthTestEnable = (d >> 1) & 0x1;
+       ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
+-      ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
++      uint32_t zfunc = (d >> 4) & 0x7;
++      if (zfunc == 2) {
++        // Multi-pass lighting and decals use EQUAL against Z24S8; 1-ULP VS differences drop pixels.
++        zfunc = (viewport[5] < viewport[4]) ? 6u : 3u;
++      }
++      ds.depthCompareOp = DkCompareOp(zfunc + 1);  // the Xenos functions in deko3d's order, from 1
+       ds.stencilTestEnable = d & 0x1;
+       repetible = repetible && !ds.depthWriteEnable && !ds.stencilTestEnable;
+       ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
+--- a/src/input/switch/switch_input_driver.cpp
++++ b/src/input/switch/switch_input_driver.cpp
+@@ -433,7 +433,8 @@
+   for (size_t i = 0; i < std::size(kAtajos); ++i) {
+     const uint64_t bit = uint64_t(1) << i;
+     const bool ahora = modificador && (held & kAtajos[i].boton) != 0 &&
+-                       (depuracion || kAtajos[i].tecla == rex::ui::VirtualKey::kF3);
++                       (depuracion || kAtajos[i].tecla == rex::ui::VirtualKey::kF3 ||
++                        kAtajos[i].tecla == rex::ui::VirtualKey::kF7);
+     const bool antes = (slot.menu_shortcuts & bit) != 0;
+     if (ahora && !antes && kAtajos[i].tecla == rex::ui::VirtualKey::kF4 && REXCVAR_GET(switch_atajo_omitir)) {
+       REXCVAR_SET(switch_omitir_pedido, true);
