@@ -1,0 +1,203 @@
+diff --git a/src/kernel/xam/xam_user.cpp b/src/kernel/xam/xam_user.cpp
+index 8778066..04cde65 100644
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -761,7 +761,7 @@ REX_EXPORT_STUB(__imp__XamUserAddRecentPlayer);
+ REX_EXPORT_STUB(__imp__XamUserAllowedToPostToSocialNetwork);
+ REX_EXPORT_STUB(__imp__XamUserCreateAvatarAssetEnumerator);
+ REX_EXPORT_STUB(__imp__XamUserCreatePlayerEnumerator);
+-REX_EXPORT_STUB(__imp__XamUserCreateStatsEnumerator);
++REX_EXPORT_STUB_RETURN(__imp__XamUserCreateStatsEnumerator, 0x0000065Bu);
+ REX_EXPORT_STUB(__imp__XamUserCreateTitlesPlayedEnumerator);
+ REX_EXPORT_STUB(__imp__XamUserFlushLogonQueue);
+ REX_EXPORT_STUB(__imp__XamUserGetAge);
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_io.cpp b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
+index d8fac47..13963b0 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
+@@ -36,6 +36,7 @@
+ #include <rex/thread/mutex.h>
+ 
+ #include <cctype>
++#include <cstring>
+ #include <mutex>
+ #include <string>
+ #include <utility>
+@@ -452,8 +453,8 @@ static bool IsValidPath(const std::string_view s, bool is_pattern) {
+     switch (c) {
+       case '"':
+       // case '*':
+-      case '+':
+-      case ',':
++      // case '+':
++      // case ',':
+       // case ':':
+       // case ';':
+       case '<':
+@@ -516,6 +517,8 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
+ 
+   // Enforce that the path is ASCII.
+   if (!IsValidPath(target_path, false)) {
++    REXKRNL_IMPORT_FAIL("NtCreateFile", "invalid path='{}' -> {:#x}", target_path,
++                        X_STATUS_OBJECT_NAME_INVALID);
+     return X_STATUS_OBJECT_NAME_INVALID;
+   }
+ 
+@@ -612,7 +615,42 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
+ 
+   auto file = REX_KERNEL_OBJECTS()->LookupObject<XFile>(file_handle);
+   if (!file) {
+-    result = X_STATUS_INVALID_HANDLE;
++    if (!event_handle || ev) {
++      // Streaming workers can read a handle closed concurrently or left at INVALID_HANDLE_VALUE;
++      // zero-fill and report EOF so callers stop cleanly instead of triggering DirtyDisc.
++      static std::atomic<uint32_t> invalid_reads{0};
++      const uint32_t count = invalid_reads.fetch_add(1, std::memory_order_relaxed);
++      if (count < 20 || (count % 1000) == 0) {
++        REXKRNL_WARN("NtReadFile: invalid/closed handle={:#x} buf={:#x} len={:#x} (#{}) -> EOF",
++                     (uint32_t)file_handle, buffer.guest_address(), (uint32_t)buffer_length,
++                     count + 1);
++      }
++      const uint32_t guest_addr = buffer.guest_address();
++      if (buffer_length && guest_addr && UINT32_MAX - guest_addr >= buffer_length) {
++        auto* mem = REX_KERNEL_MEMORY();
++        auto* start_heap = mem->LookupHeap(guest_addr);
++        auto* end_heap = mem->LookupHeap(guest_addr + buffer_length - 1);
++        if (start_heap && end_heap &&
++            (start_heap->heap_type() == rex::memory::HeapType::kGuestPhysical) ==
++                (end_heap->heap_type() == rex::memory::HeapType::kGuestPhysical)) {
++          if (start_heap->heap_type() == rex::memory::HeapType::kGuestPhysical) {
++            auto* phys = static_cast<rex::memory::PhysicalHeap*>(start_heap);
++            if (start_heap == end_heap &&
++                phys->QueryRangeAccess(guest_addr, guest_addr + buffer_length - 1) ==
++                    rex::memory::PageAccess::kReadWrite) {
++              std::memset(mem->TranslatePhysical(phys->GetPhysicalAddress(guest_addr)), 0,
++                          buffer_length);
++            }
++          } else {
++            std::memset(mem->TranslateVirtual(guest_addr), 0, buffer_length);
++          }
++        }
++      }
++      result = X_STATUS_END_OF_FILE;
++      signal_event = true;
++    } else {
++      result = X_STATUS_INVALID_HANDLE;
++    }
+   }
+ 
+   if (XSUCCEEDED(result)) {
+@@ -654,6 +692,11 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
+       const uint64_t io_fin_us = AhoraUs();
+       AnotarLectura(io_fin_us - io_inicio_us, bytes_read, file->path(), desplazamiento);
+       QuizaResumenIo(io_fin_us);
++      if (XFAILED(result) && result != X_STATUS_END_OF_FILE) {
++        REXKRNL_ERROR("NtReadFile FAILED handle={:#x} path='{}' buf={:#x} len={:#x} off={} -> {:#x}",
++                      (uint32_t)file_handle, file->path(), buffer.guest_address(),
++                      (uint32_t)buffer_length, desplazamiento, result);
++      }
+       if (io_status_block) {
+         io_status_block->status = result;
+         io_status_block->information = bytes_read;
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_ob.cpp b/src/kernel/xboxkrnl/xboxkrnl_ob.cpp
+index 5709e6d..7ac8c99 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_ob.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_ob.cpp
+@@ -154,6 +154,21 @@ u32 ObReferenceObjectByName_entry(mapped_string name, u32 attributes, u32 object
+   return result;
+ }
+ 
++u32 ObReferenceObject_entry(u32 native_ptr) {
++  REXKRNL_IMPORT_TRACE("ObReferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
++  if (native_ptr == 0xDEADF00D) {
++    return 0;
++  }
++
++  auto object = XObject::GetNativeObject<XObject>(
++      REX_KERNEL_STATE(), REX_KERNEL_MEMORY()->TranslateVirtual(native_ptr));
++  if (object) {
++    object->RetainHandle();
++  }
++
++  return 0;
++}
++
+ u32 ObDereferenceObject_entry(u32 native_ptr) {
+   REXKRNL_IMPORT_TRACE("ObDereferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
+   // Check if a dummy value from ObReferenceObjectByHandle.
+@@ -249,6 +264,7 @@ REX_EXPORT(__imp__ObOpenObjectByPointer, rex::kernel::xboxkrnl::ObOpenObjectByPo
+ REX_EXPORT(__imp__ObLookupThreadByThreadId, rex::kernel::xboxkrnl::ObLookupThreadByThreadId_entry)
+ REX_EXPORT(__imp__ObReferenceObjectByHandle, rex::kernel::xboxkrnl::ObReferenceObjectByHandle_entry)
+ REX_EXPORT(__imp__ObReferenceObjectByName, rex::kernel::xboxkrnl::ObReferenceObjectByName_entry)
++REX_EXPORT(__imp__ObReferenceObject, rex::kernel::xboxkrnl::ObReferenceObject_entry)
+ REX_EXPORT(__imp__ObDereferenceObject, rex::kernel::xboxkrnl::ObDereferenceObject_entry)
+ REX_EXPORT(__imp__ObCreateSymbolicLink, rex::kernel::xboxkrnl::ObCreateSymbolicLink_entry)
+ REX_EXPORT(__imp__ObDeleteSymbolicLink, rex::kernel::xboxkrnl::ObDeleteSymbolicLink_entry)
+@@ -262,7 +278,6 @@ REX_EXPORT_STUB(__imp__ObInsertObject);
+ REX_EXPORT_STUB(__imp__ObIsTitleObject);
+ REX_EXPORT_STUB(__imp__ObLookupAnyThreadByThreadId);
+ REX_EXPORT_STUB(__imp__ObMakeTemporaryObject);
+-REX_EXPORT_STUB(__imp__ObReferenceObject);
+ REX_EXPORT_STUB(__imp__ObTranslateSymbolicLink);
+ REX_EXPORT_STUB(__imp__NtCreateDirectoryObject);
+ REX_EXPORT_STUB(__imp__NtCreateSymbolicLinkObject);
+diff --git a/src/system/xfile.cpp b/src/system/xfile.cpp
+index 4179e8b..18a0554 100644
+--- a/src/system/xfile.cpp
++++ b/src/system/xfile.cpp
+@@ -123,6 +123,8 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
+   // tests.
+   if (buffer_length) {
+     if (UINT32_MAX - buffer_guest_address < buffer_length) {
++      REXSYS_ERROR("XFile::ReadInternal: address overflow addr={:#x} len={:#x}",
++                   buffer_guest_address, buffer_length);
+       result = X_STATUS_ACCESS_VIOLATION;
+     } else {
+       // Games often read directly to texture/vertex buffer memory - in this
+@@ -144,6 +146,9 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
+               (buffer_end_heap->heap_type() == memory::HeapType::kGuestPhysical) ||
+           (buffer_start_heap->heap_type() == memory::HeapType::kGuestPhysical &&
+            buffer_start_heap != buffer_end_heap)) {
++        REXSYS_ERROR("XFile::ReadInternal: heap mismatch addr={:#x} len={:#x} start={} end={}",
++                     buffer_guest_address, buffer_length, buffer_start_heap != nullptr,
++                     buffer_end_heap != nullptr);
+         result = X_STATUS_ACCESS_VIOLATION;
+       } else {
+         rex::memory::PhysicalHeap* buffer_physical_heap =
+@@ -153,6 +158,8 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
+         if (buffer_physical_heap && buffer_physical_heap->QueryRangeAccess(
+                                         buffer_guest_address, buffer_guest_high_address) !=
+                                         memory::PageAccess::kReadWrite) {
++          REXSYS_ERROR("XFile::ReadInternal: physical range not RW addr={:#x} len={:#x}",
++                       buffer_guest_address, buffer_length);
+           result = X_STATUS_ACCESS_VIOLATION;
+         } else {
+           result = file_->ReadSync(
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+index 191c99b..234559b 100644
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -1474,8 +1474,21 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+       con_indices && !indices_almacen.gpu ? (indices_de_16 ? n_indices * 2 : n_indices * 4) : 0;
+   const uint32_t bytes_vs = std::min<uint32_t>(p.vs->constantes_bytes, kRegistrosConstantes * 4);
+   const uint32_t bytes_ps = ps ? std::min<uint32_t>(ps->constantes_bytes, kRegistrosConstantes * 4) : 0;
+-  const uint32_t necesarios = bytes_vertices + bytes_indices + 16 + 3 * DK_UNIFORM_BUF_ALIGNMENT +
+-                              std::max(bytes_vs, kUboBytesVs) + std::max(bytes_ps, kUboBytesPs) + kUboBytesCompartidas;
++  uint32_t bytes_manuales = 0;
++  if (!entrada->manuales.empty()) {
++    for (uint32_t ranura : entrada->ranuras_manuales) {
++      const uint32_t d1 = r[kRegFetch + ranura * 2 + 1];
++      const uint32_t bytes = ((d1 >> 2) & 0xFFFFFF) * 4;
++      if (bytes <= (8u << 20)) {
++        bytes_manuales += (bytes + 15) & ~15u;
++      }
++    }
++    bytes_manuales += 256 + DK_UNIFORM_BUF_ALIGNMENT;
++  }
++  const uint32_t necesarios = bytes_vertices + bytes_manuales + bytes_indices + 16 +
++                              3 * DK_UNIFORM_BUF_ALIGNMENT + std::max(bytes_vs, kUboBytesVs) +
++                              std::max(bytes_ps, kUboBytesPs) + kUboBytesCompartidas +
++                              uint32_t(entrada->enlaces.size()) * 16 + 1024;
+   const uint32_t rebanada = nucleo_.config().mb_subida << 20;
+   if (necesarios > rebanada) {
+     return Rechazar(13, "dibujo mayor que el anillo de subida");
