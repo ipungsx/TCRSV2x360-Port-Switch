@@ -440,8 +440,9 @@ Estadisticas Biblioteca::estadisticas() const {
 }
 
 Biblioteca& Global() {
-  static Biblioteca biblioteca;
-  return biblioteca;
+  // Never destroy on exit(): XamShowDirtyDiscErrorUI calls exit(1) while the GPU ring thread is active.
+  static Biblioteca* const biblioteca = new Biblioteca();
+  return *biblioteca;
 }
 
 }  // namespace rsv2::shaders

@@ -1459,6 +1459,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       auto px = [](float c) { return int32_t(std::floor(c + 0.5f)); };
       borrado_rects_.push_back({px(std::min(xa, xb)), px(std::min(ya, yb)), px(std::max(xa, xb)), px(std::max(ya, yb))});
     }
+    const float z = leer(2);
+    if (!(z >= -0.01f && z <= 1.01f)) return false;
+    borrado_z_ = std::clamp(z, 0.0f, 1.0f);
     borrado_color_ = 0;
     for (uint32_t j = 0; j < 4; ++j) {
       const float c = leer(3 + j);
@@ -1469,6 +1472,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   }
   std::vector<std::array<int32_t, 4>> borrado_rects_;  // LeerBorradoD3D
   uint32_t borrado_color_ = 0;
+  float borrado_z_ = 0.0f;
   std::unordered_set<uint64_t> borrados_d3d_vistos_;  // EmulateClear: the shapes read from vertices, logged once each
 
   // solo_estencil: the stencil only, the depth kept (Condemned's per-light stencil clears, depthcontrol 8701).
@@ -1499,6 +1503,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     const uint32_t depth_control = r[g::XE_GPU_REG_RB_DEPTHCONTROL];
     const bool depth_only = (r[g::XE_GPU_REG_RB_MODECONTROL] & 0x7) == 5;
     const bool reversed = depth_greater_ > depth_less_;
+    const bool con_datos = LeerBorradoD3D(Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR) >> 16);
     // The stencil: Direct3D's clear quad writes the stencil reference with a REPLACE (depthcontrol 00008777: stencil on,
     // ALWAYS, z-pass REPLACE), not 0. Dead Space 2 clears it to its own value before the menu's Scaleform masks, whose
     // frames test LESS against it; written as 0, every frame and backing panel of the menus failed and only the text
@@ -1508,7 +1513,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       const uint32_t ref_mask = r[g::XE_GPU_REG_RB_STENCILREFMASK];
       stencil = ref_mask & (ref_mask >> 16) & 0xFF;
     }
-    const uint32_t depth_value = (reversed ? 0u : 0xFFFFFF00u) | stencil;
+    const uint32_t z24 = con_datos ? (uint32_t(std::lround(borrado_z_ * 16777215.0f)) << 8)
+                                   : (reversed ? 0u : 0xFFFFFF00u);
+    const uint32_t depth_value = z24 | stencil;
+    const bool solo_estencil_z =
+        solo_estencil || (depth_only && (depth_control & 0x4) == 0 && (depth_control & 0x1) != 0);
     constexpr uint32_t kNullCommand = 3u << 20;  // CopyCommand::kNull: clear only, copy nothing
     // The final fight's clear before ghost Nicole's room (multisampled, color and stencil, no depth test or write:
     // depthcontrol 8701): on the Xenos it clears only the room's box, given by the clear's own vertices, which then
@@ -1523,7 +1532,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     // on its own; a multisampled one keeps waiting for its box (its vertices are in the alias's pixels), with their
     // color. Its depth is left alone (Z off): cleared to the far plane, the ghosts in the box drew over the walls
     // in front of them.
-    const bool con_vertices = es_8701 && LeerBorradoD3D(Register(g::XE_GPU_REG_VGT_DRAW_INITIATOR) >> 16);
+    const bool con_vertices = es_8701 && con_datos;
     const bool por_rectangulos = con_vertices && !msaa;
     const bool diferir = es_8701 && !por_rectangulos;
     std::vector<rex::x360::RegistrosCopia> copias_rectangulos;
@@ -1546,7 +1555,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       rex::x360::RegistrosCopia c = base;
       c.rb_depth_info = (depth_info & ~uint32_t(0xFFF)) | (edram_base & 0xFFF);
       c.rb_copy_control = 4u | (1u << 9) | kNullCommand;
-      if (solo_estencil) c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
+      if (solo_estencil_z) c.rb_copy_control |= rex::x360::kCopiaSoloEstencil;
       c.rb_depth_clear = depth_value;
       emitir(c);
       what += fmt::format(" z={:03X}->{:08X}", edram_base & 0xFFF, depth_value);
@@ -1554,10 +1563,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     std::string what;
     const uint32_t c0_base = base.rb_color_info[0] & 0xFFF;
     const bool c0_written = !depth_only && !solo_estencil && (mask & 0xF);
-    // The color: the multisampled ones were all seen clearing to 0. A single-sampled one takes what Direct3D's clear
-    // shader writes, the pixel shader's c0 (RGBA8 for the renderer's clear).
+    // The color: read from D3D's clear vertices when available, otherwise PS c0 for single-sampled clears.
     uint32_t color = 0;
-    if (con_vertices) {
+    if (con_datos && !color_cero) {
       color = borrado_color_;
     } else if (!msaa && !color_cero) {
       for (uint32_t j = 0; j < 4; ++j) {
@@ -1594,17 +1602,17 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     if (z_written && !(c0_written && z_base == c0_base) &&
         std::find(aliased_depth, aliased_depth + n_aliased, z_base) == aliased_depth + n_aliased) {
       clear_depth_at(z_base, what);
-      // Depth written over c0's EDRAM (Dead Space 2's light buffer clear: depth-only mode, depth target on 2D0 where
-      // the light buffer is): on the console the same EDRAM bytes are the color target's, so the color is cleared by
-      // it (depth 0 and stencil 0 there: black). The renderer keeps depth and color in separate images, so the color
-      // image is cleared too; without it the lights were added on top of the normals left there by the G-buffer.
-      if (z_base == c0_base && (mask & 0xF)) {
+      // Depth written over c0's EDRAM (D3D9 fast color clear aliases c0 as D24S8 in mode 5): D24+S8 IS the 32-bit
+      // color word in EDRAM (e.g. 0xFFFFFFFF white for LightTexture), so mirror depth_value onto the color image.
+      if (!solo_estencil_z && z_base == c0_base && (mask & 0xF)) {
         rex::x360::RegistrosCopia c = base;
         c.rb_copy_control = 0u | (1u << 8) | kNullCommand;
-        c.rb_color_clear = 0;
+        c.rb_color_clear = color_cero ? 0 : depth_value;
         c.rb_color_clear_lo = 0;
         emitir(c);
-        what += fmt::format(" c0={:03X} (by the depth over it)", c0_base);
+        what += fmt::format(" c0={:03X}", c0_base);
+        if (c.rb_color_clear) what += fmt::format("={:08X}", c.rb_color_clear);
+        what += " (by the depth over it)";
       }
     }
     if (por_rectangulos) {
