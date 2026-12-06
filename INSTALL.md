@@ -17,7 +17,7 @@ This repository contains only source code, build scripts, and SDK patches. You m
 Clone the repository with its submodule:
 
 ```bash
-git clone --recursive https://github.com/ipungsx/RSV2-Port-Switch.git rsv2-nx
+git clone --recursive https://github.com/ipungsx/TCRSV2x360-Port-Switch.git rsv2-nx
 cd rsv2-nx
 ```
 

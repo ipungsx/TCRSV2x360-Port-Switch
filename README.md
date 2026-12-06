@@ -22,7 +22,7 @@ The game executable (`default.xex`) is statically recompiled from PowerPC to C++
 
 ## Installation (From Release)
 
-1. Download the latest `rsv2-nx-v*.zip` archive from the [Releases](https://github.com/ipungsx/RSV2-Port-Switch/releases) page and extract the `switch/` folder to the root of your microSD card.
+1. Download the latest `rsv2-nx-v*.zip` archive from the [Releases](https://github.com/ipungsx/TCRSV2x360-Port-Switch/releases) page and extract the `switch/` folder to the root of your microSD card.
 2. Extract your own retail Xbox 360 disc (`Rainbow Six Vegas 2.iso`) into a `game/` folder (for example with `python3 rsv2/tools/stage_sd.py "Rainbow Six Vegas 2.iso" -o game`).
 3. Copy your `game/` folder (containing `default.xex`, `Engine/`, and `KellerGame/`) into `sdmc:/switch/rsv2-nx/game/`.
 
@@ -75,7 +75,7 @@ Press **ZL + ZR + Minus** at any time to open the settings overlay. Navigate wit
 ### Steps
 
 ```bash
-git clone --recursive https://github.com/ipungsx/RSV2-Port-Switch.git rsv2-nx
+git clone --recursive https://github.com/ipungsx/TCRSV2x360-Port-Switch.git rsv2-nx
 cd rsv2-nx
 
 # 1. Extract your Xbox 360 disc
