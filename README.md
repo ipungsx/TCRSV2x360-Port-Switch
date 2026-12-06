@@ -6,7 +6,7 @@ Thanks
 > https://ko-fi.com/ipungsx
 > https://saweria.co/ipungsx
 
-Static recompilation port of **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) for Nintendo Switch, built as a native homebrew `.nro` on top of [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx)
+Static recompilation port of **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) for Nintendo Switch, built as a native homebrew `.nro` on top of [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx).
 
 The game executable (`default.xex`) is statically recompiled from PowerPC to C++ with [ReXGlue](https://github.com/rexglue/rexglue-sdk) v0.10.0 and rendered natively through a deko3d backend.
 
@@ -92,7 +92,7 @@ python3 rsv2/tools/extract_disc_shaders.py game -o rsv2/shaders_dump
 rsv2/tools/build_shaders.sh rsv2/shaders_dump
 ```
 
-A step-by-step guide in Indonesian is also available in [INSTALL.md](INSTALL.md).
+A full step-by-step build and installation guide is available in [INSTALL.md](INSTALL.md).
 
 ## Logs & Troubleshooting
 

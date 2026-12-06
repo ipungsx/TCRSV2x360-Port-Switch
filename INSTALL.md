@@ -1,92 +1,77 @@
-# Panduan pemasangan rsv2-nx
+# Building and Installing rsv2-nx
 
-Panduan ini menjelaskan cara membuat dan memasang **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) di Nintendo Switch
-sebagai homebrew `.nro`.
+This guide explains how to build **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) for Nintendo Switch as a homebrew `.nro` from your own retail Xbox 360 disc, and how to copy the resulting files to your microSD card.
 
-Repositori ini hanya berisi kode, skrip, dan patch. Tidak ada berkas game maupun berkas jadi yang dibagikan. Program,
-kode hasil rekompilasi, dan pustaka shader dibuat di komputer Anda sendiri dari **salinan disc Anda sendiri**. NRO berisi
-kode game yang sudah diterjemahkan, dan pustaka shader menyimpan shader asli game, sehingga keduanya tidak boleh
-disebarkan.
+This repository contains only source code, build scripts, and SDK patches. You must supply your own retail Xbox 360 copy of the game.
 
-Urutan pengerjaannya:
+## Requirements
 
-1. Ekstrak isi disc.
-2. Rekompilasi `default.xex` menjadi kode C++.
-3. Siapkan toolchain Switch, lalu bangun NRO.
-4. Ekstrak dan bangun pustaka shader di komputer (atau ambil dump shader dari konsol).
-5. Salin semuanya ke kartu SD.
-
-## Kebutuhan
-
-| Kebutuhan | Rincian |
+| Requirement | Details |
 |---|---|
-| Nintendo Switch | Atmosphère dan Homebrew Menu (*title takeover*) |
-| Kartu microSD | Ruang kosong sekitar 8 GB, exFAT atau FAT32 |
-| Image disc | Tom Clancy's Rainbow Six: Vegas 2 Xbox 360 retail (`.iso`) |
-| Komputer | Linux, ruang kosong sekitar 25 GB, `clang` 19+, `cmake`, `ninja`, `python3`, `git` |
-| Untuk pustaka shader | `dxc` (DirectX Shader Compiler) dan `spirv-val` (Vulkan SDK) |
+| Nintendo Switch | Atmosphère and Homebrew Menu (**title takeover** mode) |
+| microSD card | ~8 GB free space, FAT32 or exFAT |
+| Game disc image | Retail Xbox 360 *Tom Clancy's Rainbow Six: Vegas 2* (`.iso`) |
+| Build host | Linux, ~25 GB free space, `clang` 19+, `cmake`, `ninja`, `python3`, `git` |
+| Shader build tools | `dxc` (DirectX Shader Compiler) and `spirv-val` (Vulkan SDK) |
 
-Ambil repositori beserta submodulnya:
+Clone the repository with its submodule:
 
-```
+```bash
 git clone --recursive https://github.com/ipungsx/RSV2-Port-Switch.git rsv2-nx
 cd rsv2-nx
 ```
 
-## Langkah 1. Ekstrak isi disc
+## Step 1. Extract the Game Disc
 
-```
+```bash
 python3 rsv2/tools/stage_sd.py "Rainbow Six Vegas 2.iso" -o game
 ```
 
-Hasilnya adalah folder `game/` yang berisi `default.xex` beserta berkas Unreal Engine 3 (`KellerGame/`, `Engine/`).
+This creates a `game/` folder containing `default.xex` along with the Unreal Engine 3 data folders (`Engine/`, `KellerGame/`).
 
-## Langkah 2. Rekompilasi XEX
+## Step 2. Recompile `default.xex`
 
-```
+```bash
 rsv2/tools/codegen.sh game/default.xex
 ```
 
-Pada pemakaian pertama, skrip ini membangun alat `rexglue` v0.10.0. Setelah itu skrip menghasilkan kode C++ hasil
-rekompilasi ke `rsv2/recomp/generated/default/`. Folder tersebut tidak pernah masuk ke repositori.
+On the first run, this script builds `rexglue` v0.10.0 and generates the recompiled C++ sources into `rsv2/recomp/generated/default/` (ignored by git).
 
-### Opsional: ikon dari disc
+### Optional: Extract Homebrew Icon from Disc
 
-```
+```bash
 REX_DUMP_SECTIONS=dump rsv2/out/host-sdk/out/linux-amd64/rexglue -f codegen rsv2/recomp/rsv2_manifest.toml
 python3 rsv2/tools/make_icon.py dump/image_82000000.bin
 ```
 
-Perintah ini membuat ikon Homebrew Menu dari gambar judul di `default.xex` dan menyimpannya ke `rsv2/assets/icon.jpg`
-(tidak pernah masuk ke repositori). Tanpa langkah ini, NRO memakai ikon bawaan `rsv2/res/icon.jpg`.
+This writes the title icon to `rsv2/assets/icon.jpg` (ignored by git). Without this step, the build uses the default placeholder icon at `rsv2/res/icon.jpg`.
 
-## Langkah 3. Toolchain Switch dan NRO
+## Step 3. Build the Switch `.nro`
 
-Pasang devkitPro (`switch-dev`, `deko3d`) atau bangun dengan skrip di `toolchain/`, lalu jalankan:
+Install devkitPro (`switch-dev`, `deko3d`) or build devkitA64 with `toolchain/build_devkita64.sh`, then run:
 
-```
+```bash
 rsv2/tools/build_linux.sh
 ```
 
-Skrip ini menerapkan patch SDK di `rsv2/sdk-patches/` secara berurutan, lalu membangun `rsv2/out/sw/rsv2.nro`.
+The script applies `rsv2/sdk-patches/` in order and outputs `rsv2/out/sw/rsv2.nro`.
 
-## Langkah 4. Pustaka shader
+## Step 4. Build the Shader Library and DKSH Cache
 
-Ekstrak shader dari disc atau salin hasil dump `shaders_dump/` dari konsol, lalu bangun pustaka shader:
+Extract the shaders from your `game/` folder (or use a `shaders_dump/` folder from the console) and compile them:
 
-```
+```bash
 python3 rsv2/tools/extract_disc_shaders.py game -o rsv2/shaders_dump
 rsv2/tools/build_shaders.sh rsv2/shaders_dump
 ```
 
-Hasilnya adalah `rsv2_shaders.dslib` dan `shadercache_dksh.bin`.
+This produces `rsv2_shaders.dslib` and `shadercache_dksh.bin`.
 
-## Langkah 5. Pemasangan ke kartu SD
+## Step 5. Copy to microSD
 
-1. Salin `rsv2/out/sw/rsv2.nro` ke `sdmc:/switch/rsv2-nx/rsv2-nx.nro`.
-2. Salin `rsv2_shaders.dslib` dan `shadercache_dksh.bin` ke `sdmc:/switch/rsv2-nx/`.
-3. Salin folder `game/` ke `sdmc:/switch/rsv2-nx/game/`.
-4. Buka Homebrew Menu melalui **title takeover** (tahan R saat membuka game) dan jalankan **Rainbow Six: Vegas 2**.
-5. Pada saat dijalankan pertama kali, program otomatis menulis `achievements/names.toml` (47 achievement, 6 bahasa) dari
-   `default.xex`.
-6. Tekan **ZL + ZR + Minus** di dalam game untuk membuka menu opsi grafis.
+1. Copy `rsv2/out/sw/rsv2.nro` to `sdmc:/switch/rsv2-nx/rsv2-nx.nro`.
+2. Copy `rsv2_shaders.dslib` and `shadercache_dksh.bin` to `sdmc:/switch/rsv2-nx/`.
+3. Copy your `game/` folder to `sdmc:/switch/rsv2-nx/game/`.
+4. Open the Homebrew Menu via **title takeover** (hold `R` while launching any installed title) and start **Rainbow Six: Vegas 2**.
+5. On first boot, the port generates `rsv2/achievements/names.toml` (47 achievements, 6 languages) from `default.xex`.
+6. Press **ZL + ZR + Minus** in-game to open the graphics and controller settings menu.

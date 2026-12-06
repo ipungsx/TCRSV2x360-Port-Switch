@@ -49,7 +49,7 @@ if(NOT RSV2_COMMIT)
 endif()
 target_compile_definitions(rsv2 PRIVATE RSV2_VERSION="${RSV2_VERSION}" RSV2_COMMIT="${RSV2_COMMIT}")
 
-option(RSV2_DEPURACION "Debug modes: ZL + ZR shortcuts, telemetria.flag" ON)
+option(RSV2_DEPURACION "Debug modes: ZL + ZR shortcuts, telemetria.flag" OFF)
 target_compile_definitions(rsv2 PRIVATE RSV2_DEPURACION=$<BOOL:${RSV2_DEPURACION}>)
 
 if(REXGLUE_PLATFORM_SWITCH)
