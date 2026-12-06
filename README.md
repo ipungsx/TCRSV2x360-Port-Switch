@@ -6,21 +6,12 @@ Thanks
 > https://ko-fi.com/ipungsx
 > https://saweria.co/ipungsx
 
-Static recompilation port of **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) for Nintendo Switch, built as a native homebrew `.nro` on top of [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) and inspired by [condemnedCOx360-Port-Switch](https://github.com/ipungsx/condemnedCOx360-Port-Switch).
+Static recompilation port of **Tom Clancy's Rainbow Six: Vegas 2** (Xbox 360) for Nintendo Switch, built as a native homebrew `.nro` on top of [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx)
 
 The game executable (`default.xex`) is statically recompiled from PowerPC to C++ with [ReXGlue](https://github.com/rexglue/rexglue-sdk) v0.10.0 and rendered natively through a deko3d backend.
 
 > [!NOTE]
 > You need your own retail Xbox 360 copy of *Tom Clancy's Rainbow Six: Vegas 2*. This repository contains no copyrighted game assets or game code.
-
-## Current Status (v0.1.15)
-
-- Boots and runs on Nintendo Switch (Atmosphère, title takeover mode) using deko3d.
-- Uses 1,341 precompiled shaders (10,588 DKSH variants) loaded from `rsv2_shaders.dslib` and `shadercache_dksh.bin`.
-- Full 3D rendering fixes for Unreal Engine 3 on Xenos/deko3d: `kUnsignedBiased` texture decoding (`RGB565`/`BC1`/`RGBA8` to `RGBA8_Snorm`), horizontal EDRAM tile resolves, `LightTexture` clear handling, stencil pass preservation, and inverted-Z `EQUAL` depth tolerance.
-- Stability fixes for audio streaming reads (`NtReadFile` stale-handle EOF handling), `ObReferenceObject` handle reference counting, `XamUserCreateStatsEnumerator` error return, manual vertex upload ring sizing, and 2 MB virtual memory commit granularity.
-- Generates `rsv2/achievements/names.toml` (47 achievements, 6 languages) from `default.xex` on first boot.
-- Includes an in-game graphics and controller settings overlay (`ZL + ZR + Minus`).
 
 ## Installation (From Release)
 
@@ -95,16 +86,6 @@ rsv2/tools/build_shaders.sh rsv2/shaders_dump
 ```
 
 A step-by-step guide in Indonesian is also available in [INSTALL.md](INSTALL.md).
-
-## Repository Layout
-
-| Path | Description |
-|---|---|
-| `rsv2/` | Switch project: CMake config, Switch glue (`src/`), codegen manifest (`recomp/`), helper scripts (`tools/`), and SDK patches (`sdk-patches/0001..0033`) |
-| `shaders/` | Shader pipeline: Xenos microcode -> HLSL -> SPIR-V -> `rsv2_shaders.dslib` and DKSH cache |
-| `sdk/` | Git submodule pointing to `rexglue-sdk-nx` (`switch` branch, pinned at `f961303`) |
-| `toolchain/` | `build_devkita64.sh` to build devkitA64 from source |
-| `tools/switch/cmake/` | `switch-devkitA64.cmake` toolchain file |
 
 ## Logs & Troubleshooting
 
