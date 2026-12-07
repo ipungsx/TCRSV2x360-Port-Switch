@@ -101,7 +101,7 @@ A full step-by-step build and installation guide is available in [INSTALL.md](IN
 
 ## Credits
 
-Built on [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) (nx-mod), [condemnedCOx360-Port-Switch](https://github.com/ipungsx/condemnedCOx360-Port-Switch), ReXGlue (Tom Clay and contributors, based on Xenia), NFSMW-NX (StevensND), XenosRecomp (hedge-dev), SwitchWakerHD's uam (centollOS), devkitPro, switchbrew, Atmosphère, and FFmpeg. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Built on [rexglue-sdk-nx](https://github.com/nx-mod/rexglue-sdk-nx) (nx-mod), ReXGlue (Tom Clay and contributors, based on Xenia), NFSMW-NX (StevensND), XenosRecomp (hedge-dev), SwitchWakerHD's uam (centollOS), devkitPro, switchbrew, Atmosphère, and FFmpeg. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Legal
 
