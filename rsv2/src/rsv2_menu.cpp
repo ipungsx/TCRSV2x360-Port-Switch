@@ -33,6 +33,7 @@ REXCVAR_DECLARE(double, input_vibracion_fuerza);
 REXCVAR_DECLARE(bool, switch_contador_fps);
 REXCVAR_DECLARE(int32_t, switch_fsr1);
 REXCVAR_DECLARE(int32_t, switch_escala_resolucion);
+REXCVAR_DECLARE(int32_t, switch_escala_sombras);
 
 namespace rsv2::menu {
 namespace {
@@ -78,11 +79,20 @@ std::vector<Fila>& Filas() {
                    static constexpr int32_t kMhz[] = {0, 384, 460};
                    REXCVAR_SET(rsv2_gpu_portatil_mhz, kMhz[i]);
                  }, true});
-    f.push_back({"RESOLUTION", "switch_escala_resolucion", {"540P", "600P", "720P"}, {"75", "83", "100"},
-                 [] { return Cercano({75, 83, 100}, REXCVAR_GET(switch_escala_resolucion)); },
+    f.push_back({"RESOLUTION", "switch_escala_resolucion", {"504P", "540P", "600P", "720P"}, {"70", "75", "83", "100"},
+                 [] { return Cercano({70, 75, 83, 100}, REXCVAR_GET(switch_escala_resolucion)); },
                  [](size_t i) {
-                   static constexpr int32_t kRes[] = {75, 83, 100};
+                   static constexpr int32_t kRes[] = {70, 75, 83, 100};
                    REXCVAR_SET(switch_escala_resolucion, kRes[i]);
+                 }, true});
+    f.push_back({"FSR 1", "switch_fsr1", {"OFF", "SOFT", "MEDIUM", "SHARP"}, {"0", "1", "2", "3"},
+                 [] { return Cercano({0, 1, 2, 3}, REXCVAR_GET(switch_fsr1)); },
+                 [](size_t i) { REXCVAR_SET(switch_fsr1, int32_t(i)); }, false});
+    f.push_back({"SHADOW QUALITY", "switch_escala_sombras", {"LOW", "MEDIUM", "HIGH"}, {"50", "75", "100"},
+                 [] { return Cercano({50, 75, 100}, REXCVAR_GET(switch_escala_sombras)); },
+                 [](size_t i) {
+                   static constexpr int32_t kSom[] = {50, 75, 100};
+                   REXCVAR_SET(switch_escala_sombras, kSom[i]);
                  }, true});
     f.push_back({"TEXTURE FILTERING", "nfsmw_nativo_anisotropico", {"TRILINEAR", "2x", "4x", "8x", "16x"},
                  {"0", "2", "4", "8", "16"},
@@ -91,9 +101,6 @@ std::vector<Fila>& Filas() {
                  true});
     f.push_back({"ANTI-ALIASING", "rsv2_fxaa", {"OFF", "FXAA"}, {"false", "true"},
                  [] { return size_t(REXCVAR_GET(rsv2_fxaa)); }, [](size_t i) { REXCVAR_SET(rsv2_fxaa, i == 1); }, false});
-    f.push_back({"FSR 1", "switch_fsr1", {"OFF", "SOFT", "MEDIUM", "SHARP"}, {"0", "1", "2", "3"},
-                 [] { return Cercano({0, 1, 2, 3}, REXCVAR_GET(switch_fsr1)); },
-                 [](size_t i) { REXCVAR_SET(switch_fsr1, int32_t(i)); }, false});
     {
       Fila b{"BRIGHTNESS", "rsv2_brillo", {}, {}, [] { return size_t(REXCVAR_GET(rsv2_brillo) + 5); },
              [](size_t i) { REXCVAR_SET(rsv2_brillo, int32_t(i) - 5); }, false};
@@ -250,11 +257,11 @@ void CargarOpciones() {
   std::error_code ec;
   if (!std::filesystem::exists(Fichero(), ec)) return;
   rex::cvar::LoadConfig(Fichero());
-  REXLOG_INFO("rsv2: opciones de {} (GPU portatil {} MHz, resolucion {}%, anisotropico {}, FXAA {}, FSR1 {}, "
-              "brillo {}, gamma {})",
+  REXLOG_INFO("rsv2: opciones de {} (GPU portatil {} MHz, resolucion {}%, sombras {}%, anisotropico {}, FXAA {}, "
+              "FSR1 {}, brillo {}, gamma {})",
               Fichero().string(), REXCVAR_GET(rsv2_gpu_portatil_mhz), REXCVAR_GET(switch_escala_resolucion),
-              REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(rsv2_fxaa), REXCVAR_GET(switch_fsr1),
-              REXCVAR_GET(rsv2_brillo), REXCVAR_GET(rsv2_gamma));
+              REXCVAR_GET(switch_escala_sombras), REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(rsv2_fxaa),
+              REXCVAR_GET(switch_fsr1), REXCVAR_GET(rsv2_brillo), REXCVAR_GET(rsv2_gamma));
 }
 
 void Instalar() {

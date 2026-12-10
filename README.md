@@ -50,17 +50,18 @@ sdmc:/
 
 Press **ZL + ZR + Minus** at any time to open the settings overlay. Navigate with the D-Pad or left stick, confirm with `A`, and close with `B`. Settings are saved to `sdmc:/switch/rsv2-nx/rsv2_opciones.toml`.
 
-| Setting | Options | Restart Required |
-|---|---|---|
-| GPU (Handheld) | 307 MHz, 384 MHz, 460 MHz | Yes |
-| Resolution | 540p, 600p, 720p | Yes |
-| Texture Filtering | Trilinear, 2x, 4x, 8x, 16x | Yes |
-| Anti-Aliasing | Off, FXAA | No |
-| FSR 1 | Off, Soft, Medium, Sharp | No |
-| Brightness | -5 to +5 | No |
-| Gamma | 0.80 to 1.20 | No |
-| Vibration | Off, 25%, 50%, 75%, 100% | No |
-| FPS Counter | Off, On | No |
+| Setting | Options | Default | Restart Required |
+|---|---|---|---|
+| GPU (Handheld) | 307 MHz (Stock), 384 MHz, 460 MHz | 307 MHz | Yes |
+| Resolution | 504p, 540p, 600p, 720p | 540p | Yes |
+| FSR 1 | Off, Soft, Medium, Sharp | Soft | No |
+| Shadow Quality | Low, Medium, High | Medium | Yes |
+| Texture Filtering | Trilinear, 2x, 4x, 8x, 16x | Trilinear | Yes |
+| Anti-Aliasing | Off, FXAA | Off | No |
+| Brightness | -5 to +5 | 0 | No |
+| Gamma | 0.80 to 1.20 | 1.00 | No |
+| Vibration | Off, 25%, 50%, 75%, 100% | 50% | No |
+| FPS Counter | Off, On | Off | No |
 
 ## Building from Source
 

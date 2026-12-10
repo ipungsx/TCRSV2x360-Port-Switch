@@ -11,6 +11,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/memory/utils.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
 #include <rex/system.h>
@@ -31,10 +32,13 @@
 #include <rex/ui/switch_apm.h>
 #endif
 
-REXCVAR_DEFINE_INT32(rsv2_gpu_portatil_mhz, 460, "RSV2",
+REXCVAR_DEFINE_INT32(rsv2_gpu_portatil_mhz, 0, "RSV2",
                      "GPU in handheld mode: 384 or 460 MHz through Horizon's performance profiles, 0 = leave it "
                      "(307.2 MHz stock)")
     .range(0, 460);
+
+REXCVAR_DEFINE_BOOL(rsv2_tiling_1x, true, "RSV2",
+                    "Use the game's built-in 1280x720 No MSAA single-tile mode to halve main-scene draws");
 
 REXCVAR_DEFINE_STRING(rsv2_game_dir, "", "RSV2", "Extracted disc folder. Empty: game/ next to the executable.");
 
@@ -101,6 +105,21 @@ class Rsv2App : public rex::ReXApp {
       mem->SetFunction(0x82668210, sub_82668210);
       mem->SetFunction(0x82E86BD0, sub_82E86BD0);
       mem->SetFunction(0x834472F0, sub_834472F0);
+      if (REXCVAR_GET(rsv2_tiling_1x)) {
+        // Point the active tiling descriptor to Ubisoft's Entry 0 (1280x720 No MSAA, 1 tile);
+        // deko3d renders 1x already, so Entry 1's 2-tile split only duplicated scene draws.
+        constexpr uint32_t kTilingPtrAddr = 0x83823A9Cu;
+        constexpr uint32_t kEntry2xMsaa = 0x83823CACu;
+        constexpr uint32_t kEntryNoMsaa = 0x83823AA0u;
+        uint8_t* slot = mem->TranslateVirtual(kTilingPtrAddr);
+        const uint32_t cur = rex::memory::load_and_swap<uint32_t>(slot);
+        if (cur == kEntry2xMsaa) {
+          rex::memory::store_and_swap<uint32_t>(slot, kEntryNoMsaa);
+          REXLOG_INFO("rsv2: tiling mode switched to single-tile 1x ({:08X} -> {:08X})", cur, kEntryNoMsaa);
+        } else {
+          REXLOG_WARN("rsv2: unexpected tiling pointer {:08X} at {:08X}, leaving unchanged", cur, kTilingPtrAddr);
+        }
+      }
     }
     rsv2::cpu::Configurar();
     rsv2::menu::Instalar();

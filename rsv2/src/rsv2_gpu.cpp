@@ -94,6 +94,8 @@ REXCVAR_DECLARE(int32_t, nfsmw_dk_sombras_sesgo_pitch);
 // were tried against the streaks (which were the vertex index and the computed-index fetches, not stale vertices):
 // they hashed 14-20 MB of vertices a frame and the ring thread went from 9 % to 40 % of a core.
 REXCVAR_DECLARE(bool, nfsmw_dk_geometria_muestreo);
+REXCVAR_DECLARE(int32_t, nfsmw_dk_geometria_mb);
+REXCVAR_DECLARE(int32_t, nfsmw_nativo_leer_resueltas_texels);
 REXCVAR_DECLARE(int32_t, nfsmw_dk_perfil_gpu_s);  // the renderer's periodic GPU profile (telemetry only)
 // Safe mode (ZL + ZR + Right, mode 1): every shortcut the renderer took for NFS Most Wanted off at once, to tell whether
 // one of them breaks Dead Space 2 (each changes what is drawn when its guess about the game is wrong). The SDK reads
@@ -285,6 +287,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     REXCVAR_SET(nfsmw_sombras_sin_vegetacion, false);
     REXCVAR_SET(nfsmw_nativo_ps_solo_alfa, false);
     REXCVAR_SET(nfsmw_dk_sombras_sesgo_pitch, 960);
+    // RSV2 does not read resolved textures back on the CPU; disabling removes 8x8 refraction readback barriers.
+    REXCVAR_SET(nfsmw_nativo_leer_resueltas_texels, 0);
+    if (rex::cvar::GetFlagSource("nfsmw_dk_geometria_mb") == rex::cvar::Source::kDefault) {
+      REXCVAR_SET(nfsmw_dk_geometria_mb, 96);
+    }
     // Telemetry (automatic captures, frame dumps, per-draw traces of light frames, CPU stack sampling) only with
     // telemetria.flag next to the NRO: it costs frames (the stack sampler stops every thread each millisecond).
     {
@@ -1282,10 +1289,11 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     }
     // Diagnostics (Report): formats and primitive types of what is sent.
     const uint32_t mask = Register(rex::graphics::XE_GPU_REG_RB_COLOR_MASK);
-    // The 2x-MSAA tile Z-prepass writes depth only; the opaque color pass follows with zWrite=1 and GEQUAL,
-    // so skipping it avoids Z-prepass vs color-pass depth mismatches on Z24S8 while keeping stencil passes.
+    // The tiled scene Z-prepass writes depth only; the opaque color pass follows with zWrite=1 and GEQUAL,
+    // so skipping it avoids Z24S8 depth mismatches while keeping pre-tiling depth and stencil passes intact.
     const bool stencil_enable = (Register(g::XE_GPU_REG_RB_DEPTHCONTROL) & 0x1) != 0;
-    if (msaa == 1 && !stencil_enable && (depth_only || (mask & 0xF) == 0)) {
+    const bool in_tiling = (bin_select_ & 0xFFFFFFFFu) != 0xFFFFFFFFu;
+    if ((msaa == 1 || in_tiling) && !stencil_enable && (depth_only || (mask & 0xF) == 0)) {
       return;
     }
     static constexpr uint32_t kColorInfo[4] = {
