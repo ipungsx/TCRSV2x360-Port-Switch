@@ -83,6 +83,7 @@ class Rsv2App : public rex::ReXApp {
     rsv2::menu::CargarOpciones();
     DefaultFlag("input_vibracion", "true");
     DefaultFlag("input_vibracion_fuerza", "0.5");
+    DefaultFlag("nfsmw_io_rangos_min_kb", "32");
 #if !RSV2_DEKO3D
     DefaultFlag("gpu_plugin", "xenos");
 #endif

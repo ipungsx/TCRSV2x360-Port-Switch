@@ -1135,12 +1135,39 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const uint32_t words = data.Read() & 0xFFFF;
         const uint32_t type = address_type & 0x3;
         if (type > 1 || !words) break;
-        const uint8_t* source = memory_->TranslatePhysical(address_type & ~uint32_t(0x3));
+        const uint32_t physical = address_type & ~uint32_t(0x3);
+        const uint8_t* source = memory_->TranslatePhysical(physical);
+        auto word_at = [&](uint32_t idx) { return rex::memory::load_and_swap<uint32_t>(source + size_t(idx) * 4); };
+        if (type == 1) {
+          const ShaderRingCache& c = ps_ring_cache_[(physical >> 4) & (ps_ring_cache_.size() - 1)];
+          if (c.entrada && c.fisica == physical && c.palabras == words && c.w0 == word_at(0) &&
+              c.w1 == word_at(words / 4) && c.w2 == word_at(words / 2) && c.w3 == word_at((words * 3) / 4) &&
+              c.w4 == word_at(words - 1)) {
+            ps_ = c.entrada;
+            break;
+          }
+        } else if (vs_ && physical == vs_physical_ && words == vs_microcode_.size() &&
+                   vs_microcode_[0] == word_at(0) && vs_microcode_[words / 2] == word_at(words / 2) &&
+                   vs_microcode_[words - 1] == word_at(words - 1)) {
+          bool same = true;
+          for (uint32_t i = 0; i < words; ++i) {
+            if (vs_microcode_[i] != word_at(i)) {
+              same = false;
+              break;
+            }
+          }
+          if (same) break;
+        }
         microcode_.resize(words);
         for (uint32_t i = 0; i < words; ++i) {
-          microcode_[i] = rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4);
+          microcode_[i] = word_at(i);
         }
-        ShaderLoaded(type, address_type & ~uint32_t(0x3));
+        ShaderLoaded(type, physical);
+        if (type == 1 && ps_) {
+          ps_ring_cache_[(physical >> 4) & (ps_ring_cache_.size() - 1)] = {
+              physical, words, microcode_[0], microcode_[words / 4], microcode_[words / 2],
+              microcode_[(words * 3) / 4], microcode_[words - 1], ps_};
+        }
         break;
       }
       case xenos::PM4_IM_LOAD_IMMEDIATE: {
@@ -2294,6 +2321,13 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   bool telemetry_ = false;
   std::array<uint64_t, 8> index_orders_{};
   uint32_t vs_physical_ = 0;
+  struct ShaderRingCache {
+    uint32_t fisica = 0;
+    uint32_t palabras = 0;
+    uint32_t w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0;
+    const rex::x360::EntradaShader* entrada = nullptr;
+  };
+  std::array<ShaderRingCache, 256> ps_ring_cache_{};
   uint32_t syncs_reported_ = 0;
   uint32_t skip_mode_ = 0, capture_after_skip_ = 0, skip_resume_ = 0;
   std::vector<rex::x360::RegistrosCopia> borrados_diferidos_;  // EmulateClear: clears waiting for the next draw

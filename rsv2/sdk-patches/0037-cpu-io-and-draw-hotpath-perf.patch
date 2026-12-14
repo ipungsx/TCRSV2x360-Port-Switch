@@ -1,0 +1,261 @@
+diff --git a/include/rex/x360/deko/render.h b/include/rex/x360/deko/render.h
+index a095e30..5833ea1 100644
+--- a/include/rex/x360/deko/render.h
++++ b/include/rex/x360/deko/render.h
+@@ -619,11 +619,21 @@ class RenderDk final : public DestinosNativos {
+     uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
+     uint16_t tipo = 0;
+   };
+-  std::array<CacheFetch, 512> cache_fetch_{};
++  std::array<CacheFetch, 2048> cache_fetch_{};
+   uint64_t generacion_texturas_ = 1;  // goes up when a resolved texture appears or changes size
+ 
+   // Shaders
+   std::unordered_map<const EntradaShader*, InfoShader> info_shaders_;
++  const EntradaShader* info_ultimo_entrada_ = nullptr;
++  InfoShader* info_ultimo_ptr_ = nullptr;
++  struct CacheShader {
++    const EntradaShader* entrada = nullptr;
++    uint32_t especializacion = 0;
++    uint32_t salidas = 0;
++    uint32_t variante_ps = 0;
++    const DkShader* shader = nullptr;
++  };
++  std::array<CacheShader, 256> cache_shaders_{};
+   struct ClaveCargado {
+     const EntradaShader* entrada;
+     uint32_t especializacion;
+@@ -678,6 +688,11 @@ class RenderDk final : public DestinosNativos {
+     bool volteado = false;
+     DkScissor tijera{};
+     float mezcla_constante[4] = {};
++    std::array<DkBufExtents, 16> vtx_bufs{};
++    uint32_t n_vtx_bufs = 0;
++    DkGpuAddr idx_buf = 0;
++    DkIdxFormat idx_fmt = DkIdxFormat_Uint16;
++    bool idx_valido = false;
+     float sesgo[2] = {};
+     uint32_t stencil[2] = {};
+     bool reinicio = false;
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index b770509..2e9d2a8 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -529,7 +529,11 @@ class PosixConditionBase {
+       }
+ 
+       if (timeout == std::chrono::milliseconds::max()) {
++#if defined(__SWITCH__)
++        std::this_thread::sleep_for(std::chrono::microseconds(250));
++#else
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
++#endif
+       } else {
+         // In microseconds. In milliseconds, the remainder of a short wait was
+         // truncated to 0 and sleep_for(0) does not sleep: the alertable wait asks
+diff --git a/src/filesystem/devices/host_path_file.cpp b/src/filesystem/devices/host_path_file.cpp
+index b8fa5f2..e279ce9 100644
+--- a/src/filesystem/devices/host_path_file.cpp
++++ b/src/filesystem/devices/host_path_file.cpp
+@@ -15,6 +15,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstring>
++#include <list>
+ #include <map>
+ #include <memory>
+ #include <mutex>
+@@ -389,12 +390,29 @@ struct EntradaRango {
+   // The bytes the disk returned. It can be shorter than `pedido` if the file ends earlier; it is
+   // stored as is and returned as is, which is what the disk would have answered.
+   std::shared_ptr<const std::vector<uint8_t>> datos;
+-  uint64_t uso = 0;              // for the LRU
++};
++
++struct ClaveRango {
++  uint32_t id;
++  uint64_t desplazamiento;
++  uint32_t pedido;
++  bool operator==(const ClaveRango&) const = default;
++};
++
++struct HashClaveRango {
++  size_t operator()(const ClaveRango& c) const noexcept {
++    uint64_t h = c.desplazamiento ^ (uint64_t(c.id) * 0x9E3779B97F4A7C15ull) ^
++                 (uint64_t(c.pedido) << 32);
++    h ^= h >> 33;
++    h *= 0xFF51AFD7ED558CCDull;
++    h ^= h >> 33;
++    return size_t(h);
++  }
+ };
+ 
+ std::mutex g_rangos_mutex;
+-std::vector<EntradaRango> g_rangos;
+-uint64_t g_rangos_uso = 0;
++std::list<EntradaRango> g_rangos;
++std::unordered_map<ClaveRango, std::list<EntradaRango>::iterator, HashClaveRango> g_rangos_indice;
+ uint64_t g_rangos_bytes = 0;
+ bool g_rangos_sin_memoria = false;  // turned itself off for lack of RAM: not retried
+ 
+@@ -473,13 +491,12 @@ bool EsBarridoYAnotar(uint32_t id, uint64_t desplazamiento, uint32_t pedido) {
+ std::shared_ptr<const std::vector<uint8_t>> BuscarRango(uint32_t id, uint64_t desplazamiento,
+                                                         uint32_t pedido) {
+   std::lock_guard lock(g_rangos_mutex);
+-  for (auto& e : g_rangos) {
+-    if (e.id == id && e.desplazamiento == desplazamiento && e.pedido == pedido) {
+-      e.uso = ++g_rangos_uso;
+-      return e.datos;
+-    }
++  const auto it = g_rangos_indice.find(ClaveRango{id, desplazamiento, pedido});
++  if (it == g_rangos_indice.end()) {
++    return nullptr;
+   }
+-  return nullptr;
++  g_rangos.splice(g_rangos.begin(), g_rangos, it->second);
++  return it->second->datos;
+ }
+ 
+ /*
+@@ -518,6 +535,7 @@ void GuardarRango(uint32_t id, uint64_t desplazamiento, uint32_t pedido, const u
+       std::lock_guard lock(g_rangos_mutex);
+       tenia = g_rangos_bytes >> 20;
+       g_rangos_sin_memoria = true;
++      g_rangos_indice.clear();
+       g_rangos.clear();
+       g_rangos_bytes = 0;
+     }
+@@ -531,30 +549,20 @@ void GuardarRango(uint32_t id, uint64_t desplazamiento, uint32_t pedido, const u
+ 
+   const size_t tope = size_t(REXCVAR_GET(nfsmw_io_rangos_mb)) * 1024u * 1024u;
+   std::lock_guard lock(g_rangos_mutex);
+-  for (const auto& e : g_rangos) {
+-    if (e.id == id && e.desplazamiento == desplazamiento && e.pedido == pedido) {
+-      return;  // another thread asked for the same range and got there first: its copy is just as good
+-    }
++  const ClaveRango clave{id, desplazamiento, pedido};
++  if (g_rangos_indice.find(clave) != g_rangos_indice.end()) {
++    return;  // another thread asked for the same range and got there first: its copy is just as good
+   }
+-  EntradaRango& nueva = g_rangos.emplace_back();
+-  nueva.id = id;
+-  nueva.desplazamiento = desplazamiento;
+-  nueva.pedido = pedido;
+-  nueva.datos = std::move(copia);
+-  nueva.uso = ++g_rangos_uso;
++  g_rangos.push_front(EntradaRango{id, desplazamiento, pedido, std::move(copia)});
++  g_rangos_indice.emplace(clave, g_rangos.begin());
+   g_rangos_bytes += bytes;
+ 
+-  // LRU: evict the oldest until it fits. The entry just added has the highest use count, so it is
+-  // never the one evicted.
++  // LRU: evict from back until within cap. The newly added entry is at front.
+   while (g_rangos_bytes > tope && g_rangos.size() > 1) {
+-    size_t viejo = 0;
+-    for (size_t i = 1; i < g_rangos.size(); ++i) {
+-      if (g_rangos[i].uso < g_rangos[viejo].uso) {
+-        viejo = i;
+-      }
+-    }
+-    g_rangos_bytes -= g_rangos[viejo].datos->size();
+-    g_rangos.erase(g_rangos.begin() + static_cast<ptrdiff_t>(viejo));
++    const EntradaRango& viejo = g_rangos.back();
++    g_rangos_bytes -= viejo.datos->size();
++    g_rangos_indice.erase(ClaveRango{viejo.id, viejo.desplazamiento, viejo.pedido});
++    g_rangos.pop_back();
+     g_rangos_expulsiones.fetch_add(1, std::memory_order_relaxed);
+   }
+   g_rangos_entradas.store(g_rangos.size(), std::memory_order_relaxed);
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+index f0563b3..9f04556 100644
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -894,6 +894,9 @@ void RenderDk::CerrarFotogramaDeLaGuardiaDelCielo() {
+ // ---- Shaders
+ 
+ RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
++  if (info_ultimo_entrada_ == &entrada && info_ultimo_ptr_) {
++    return *info_ultimo_ptr_;
++  }
+   InfoShader& info = info_shaders_[&entrada];
+   if (!info.huella) {
+     const auto& espirv = entrada.spirv;
+@@ -905,11 +908,22 @@ RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
+     info.interpoladores = deko::SpirvAGlsl(entrada.spirv, 0).interpoladores;
+     info.interpoladores_listos = true;
+   }
++  info_ultimo_entrada_ = &entrada;
++  info_ultimo_ptr_ = &info;
+   return info;
+ }
+ 
+ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada, uint32_t especializacion, uint32_t salidas,
+                                    uint32_t variante_ps) {
++  const size_t idx_cache =
++      ((reinterpret_cast<uintptr_t>(&entrada) >> 4) ^ (size_t(especializacion) * 0x9E3779B9u) ^
++       (size_t(salidas) << 7) ^ (size_t(variante_ps) << 13)) &
++      (cache_shaders_.size() - 1);
++  CacheShader& ranura_cache = cache_shaders_[idx_cache];
++  if (ranura_cache.entrada == &entrada && ranura_cache.especializacion == especializacion &&
++      ranura_cache.salidas == salidas && ranura_cache.variante_ps == variante_ps && ranura_cache.shader) {
++    return ranura_cache.shader;
++  }
+   InfoShader& info = InfoDe(entrada);
+   // The SPIR-V: the library's, or the bright pass replaced by a glow variant (same inputs and constants, so the
+   // library shader's mask applies).
+@@ -924,7 +938,11 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada, uint32_t especi
+   const uint32_t variante = entrada.vertices ? salidas : variante_ps;
+   const ClaveCargado clave{&entrada, espec, variante};
+   if (const auto it = cargados_.find(clave); it != cargados_.end()) {
+-    return it->second.get();
++    const DkShader* s = it->second.get();
++    if (s) {
++      ranura_cache = {&entrada, especializacion, salidas, variante_ps, s};
++    }
++    return s;
+   }
+   const deko::CacheDksh::Clave clave_cache{info.huella, espec, variante};
+   char nombre[64];
+@@ -1861,6 +1879,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+     std::copy(texturas.begin(), texturas.begin() + n_texturas, g_.texturas.begin());
+     g_.n_texturas = std::max(g_.n_texturas, n_texturas);
+   }
++  const bool estado_previo_valido = g_.valido;
+   g_.valido = true;
+ 
+   // --- Uploads: vertices, indices and constants (the space was checked above: this slot)
+@@ -1899,9 +1918,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+   // buffers near the end of a command memory piece, up to n - 1 words land in the next piece, the next command
+   // overwrites them and the GPU reads that command's header as data (the console's GPU method error of 2026-10-09,
+   // HowToDeko3d.md, section 6, item 17). With one buffer, the 5 reserved words leave room for the sixth.
+-  for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+-    dkCmdBufBindVtxBuffers(cmd, uint32_t(b), &bufers[b], 1);
++  const uint32_t n_vtx = uint32_t(entrada->enlaces.size());
++  for (uint32_t b = 0; b < n_vtx; ++b) {
++    if (!estado_previo_valido || b >= g_.n_vtx_bufs || g_.vtx_bufs[b].addr != bufers[b].addr ||
++        g_.vtx_bufs[b].size != bufers[b].size) {
++      dkCmdBufBindVtxBuffers(cmd, b, &bufers[b], 1);
++      g_.vtx_bufs[b] = bufers[b];
++    }
+   }
++  g_.n_vtx_bufs = estado_previo_valido ? std::max(g_.n_vtx_bufs, n_vtx) : n_vtx;
+   // The fetches the shader does itself (EntradaVerticesDk::manuales): each buffer whole, as a storage buffer (its
+   // words in host order, as the vertex buffers), and the descriptors in uniform buffer 3 of the vertex stage.
+   if (!entrada->manuales.empty()) {
+@@ -1980,7 +2005,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+       }
+       dir_indices = s.gpu;
+     }
+-    dkCmdBufBindIdxBuffer(cmd, indices_de_16 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32, dir_indices);
++    const DkIdxFormat idx_fmt = indices_de_16 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32;
++    if (!estado_previo_valido || !g_.idx_valido || g_.idx_buf != dir_indices || g_.idx_fmt != idx_fmt) {
++      dkCmdBufBindIdxBuffer(cmd, idx_fmt, dir_indices);
++      g_.idx_buf = dir_indices;
++      g_.idx_fmt = idx_fmt;
++      g_.idx_valido = true;
++    }
++  } else if (!estado_previo_valido) {
++    g_.idx_valido = false;
+   }
+   cortar_etapa(4);
+   const bool por_diferencias = REXCVAR_GET(nfsmw_dk_constantes_por_diferencias);  // read each time: the game can switch it (ds2 safe mode)

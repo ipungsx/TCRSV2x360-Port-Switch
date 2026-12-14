@@ -1,0 +1,242 @@
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 5d26022..f9bba6e 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -341,24 +341,31 @@ class PosixConditionBase {
+     std::unique_lock<std::mutex> lock(mutex_);
+ #endif
+     if (predicate()) {
+-      executed = true;
++      post_execution();
++      return WaitResult::kSuccess;
++    }
++    if (timeout == std::chrono::milliseconds::zero()) {
++      return WaitResult::kTimeout;
++    }
++    const uint64_t wait_token = begin_wait();
++    auto wait_predicate = [this, wait_token] { return this->signaled_for_wait(wait_token); };
++    if (timeout == std::chrono::milliseconds::max()) {
++      cond_.wait(lock, wait_predicate);
++      executed = true;  // Did not time out;
+     } else {
+-      if (timeout == std::chrono::milliseconds::max()) {
+-        cond_.wait(lock, predicate);
+-        executed = true;  // Did not time out;
+-      } else {
+ #if defined(__SWITCH__)
+-        // Do not start another full timeout after acquiring the lock.
+-        executed = cond_.wait_until(lock, deadline, predicate);
++      // Do not start another full timeout after acquiring the lock.
++      executed = cond_.wait_until(lock, deadline, wait_predicate);
+ #else
+-        executed = cond_.wait_for(lock, timeout, predicate);
++      executed = cond_.wait_for(lock, timeout, wait_predicate);
+ #endif
+-      }
+     }
+     if (executed) {
+-      post_execution();
++      post_execution_for_wait(wait_token);
++      end_wait();
+       return WaitResult::kSuccess;
+     } else {
++      end_wait();
+       return WaitResult::kTimeout;
+     }
+   }
+@@ -381,6 +388,16 @@ class PosixConditionBase {
+     // Reuse the allocation between polls; clear() releases the locks, not the memory.
+     std::vector<std::unique_lock<std::mutex>> locks;
+     locks.reserve(handles.size());
++    std::vector<uint64_t> wait_tokens(handles.size(), 0);
++    bool registered = false;
++    auto finish_wait_unlocked = [&]() {
++      if (!registered) return;
++      registered = false;
++      for (size_t i = 0; i < handles.size(); ++i) {
++        std::lock_guard<std::mutex> g(handles[i]->mutex_);
++        handles[i]->end_wait();
++      }
++    };
+     while (true) {
+       size_t first_signaled = std::numeric_limits<size_t>::max();
+       bool condition_met = false;
+@@ -414,6 +431,7 @@ class PosixConditionBase {
+         // The earlier continue skipped the only timeout check.
+         const auto now = std::chrono::steady_clock::now();
+         if (now >= end_time) {
++          finish_wait_unlocked();
+           return std::make_pair<WaitResult, size_t>(WaitResult::kTimeout, 0);
+         }
+ #if defined(__SWITCH__)
+@@ -432,10 +450,17 @@ class PosixConditionBase {
+         continue;
+       }
+ 
++      if (!registered) {
++        for (size_t i = 0; i < handles.size(); ++i) {
++          wait_tokens[i] = handles[i]->begin_wait();
++        }
++        registered = true;
++      }
++
+       if (wait_all) {
+         bool all_signaled = true;
+         for (size_t i = 0; i < handles.size(); ++i) {
+-          if (!handles[i]->signaled()) {
++          if (!handles[i]->signaled_for_wait(wait_tokens[i])) {
+             all_signaled = false;
+             break;
+           }
+@@ -446,7 +471,7 @@ class PosixConditionBase {
+         condition_met = all_signaled;
+       } else {
+         for (size_t i = 0; i < handles.size(); ++i) {
+-          if (handles[i]->signaled()) {
++          if (handles[i]->signaled_for_wait(wait_tokens[i])) {
+             first_signaled = i;
+             condition_met = true;
+             break;
+@@ -457,10 +482,13 @@ class PosixConditionBase {
+       if (condition_met) {
+         if (wait_all) {
+           for (size_t i = 0; i < handles.size(); ++i) {
+-            handles[i]->post_execution();
++            handles[i]->post_execution_for_wait(wait_tokens[i]);
+           }
+         } else {
+-          handles[first_signaled]->post_execution();
++          handles[first_signaled]->post_execution_for_wait(wait_tokens[first_signaled]);
++        }
++        for (size_t i = 0; i < handles.size(); ++i) {
++          handles[i]->end_wait();
+         }
+         return std::make_pair(WaitResult::kSuccess, first_signaled);
+       }
+@@ -469,6 +497,7 @@ class PosixConditionBase {
+ 
+       auto now = std::chrono::steady_clock::now();
+       if (now >= end_time) {
++        finish_wait_unlocked();
+         return std::make_pair<WaitResult, size_t>(WaitResult::kTimeout, 0);
+       }
+ 
+@@ -493,6 +522,10 @@ class PosixConditionBase {
+  protected:
+   inline virtual bool signaled() const = 0;
+   inline virtual void post_execution() = 0;
++  virtual uint64_t begin_wait() { return 0; }
++  virtual void end_wait() {}
++  virtual bool signaled_for_wait(uint64_t /*token*/) const { return signaled(); }
++  virtual void post_execution_for_wait(uint64_t /*token*/) { post_execution(); }
+   std::condition_variable cond_;
+   std::mutex mutex_;
+ };
+@@ -523,6 +556,20 @@ class PosixCondition<Event> : public PosixConditionBase {
+     signal_ = false;
+   }
+ 
++  void Pulse() {
++    auto lock = std::unique_lock<std::mutex>(mutex_);
++    signal_ = false;
++    if (waiters_ > 0) {
++      ++pulse_gen_;
++      if (manual_reset_) {
++        cond_.notify_all();
++      } else {
++        pulse_wakes_ = std::min(waiters_, pulse_wakes_ + 1);
++        cond_.notify_one();
++      }
++    }
++  }
++
+  private:
+   inline bool signaled() const override { return signal_; }
+   inline void post_execution() override {
+@@ -530,8 +577,33 @@ class PosixCondition<Event> : public PosixConditionBase {
+       signal_ = false;
+     }
+   }
++  uint64_t begin_wait() override {
++    ++waiters_;
++    return pulse_gen_;
++  }
++  void end_wait() override {
++    --waiters_;
++    if (pulse_wakes_ > waiters_) {
++      pulse_wakes_ = waiters_;
++    }
++  }
++  bool signaled_for_wait(uint64_t token) const override {
++    return signal_ || (pulse_gen_ != token && (manual_reset_ || pulse_wakes_ > 0));
++  }
++  void post_execution_for_wait(uint64_t token) override {
++    if (signal_) {
++      if (!manual_reset_) {
++        signal_ = false;
++      }
++    } else if (pulse_gen_ != token && !manual_reset_ && pulse_wakes_ > 0) {
++      --pulse_wakes_;
++    }
++  }
+   bool signal_;
+   const bool manual_reset_;
++  uint64_t pulse_gen_ = 0;
++  uint32_t waiters_ = 0;
++  uint32_t pulse_wakes_ = 0;
+ };
+ 
+ template <>
+@@ -578,8 +650,8 @@ class PosixCondition<Mutant> : public PosixConditionBase {
+   bool Signal() override { return Release(); }
+ 
+   bool Release() {
++    auto lock = std::unique_lock<std::mutex>(mutex_);
+     if (owner_ == std::this_thread::get_id() && count_ > 0) {
+-      auto lock = std::unique_lock<std::mutex>(mutex_);
+       --count_;
+       // Free to be acquired by another thread
+       if (count_ == 0) {
+@@ -1357,13 +1429,7 @@ class PosixEvent : public PosixConditionHandle<Event> {
+   ~PosixEvent() override = default;
+   void Set() override { handle_.Signal(); }
+   void Reset() override { handle_.Reset(); }
+-  void Pulse() override {
+-    using namespace std::chrono_literals;
+-    handle_.Signal();
+-    MaybeYield();
+-    Sleep(10us);
+-    handle_.Reset();
+-  }
++  void Pulse() override { handle_.Pulse(); }
+ };
+ 
+ std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+index 8b862fc..8bd92cf 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+@@ -342,6 +342,8 @@ void xeRtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t cs_ptr)
+   cs->header.type = 1;      // EventSynchronizationObject (auto reset)
+   cs->header.absolute = 0;  // spin count div 256
+   cs->header.signal_state = 0;
++  cs->header.wait_list_flink = 0;
++  cs->header.wait_list_blink = 0;
+   cs->lock_count = -1;
+   cs->recursion_count = 0;
+   cs->owning_thread = 0;
+@@ -364,6 +366,8 @@ X_STATUS xeRtlInitializeCriticalSectionAndSpinCount(X_RTL_CRITICAL_SECTION* cs,
+   cs->header.type = 1;  // EventSynchronizationObject (auto reset)
+   cs->header.absolute = spin_count_div_256;
+   cs->header.signal_state = 0;
++  cs->header.wait_list_flink = 0;
++  cs->header.wait_list_blink = 0;
+   cs->lock_count = -1;
+   cs->recursion_count = 0;
+   cs->owning_thread = 0;
+diff --git a/thirdparty/FFmpeg b/thirdparty/FFmpeg
+--- a/thirdparty/FFmpeg
++++ b/thirdparty/FFmpeg
+@@ -1 +1 @@
+-Subproject commit 0604b464c7cb4ebc94940cf1f324a3b26b87717c
++Subproject commit 0604b464c7cb4ebc94940cf1f324a3b26b87717c-dirty
