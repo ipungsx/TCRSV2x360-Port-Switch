@@ -632,7 +632,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       if (!active_.load(std::memory_order_acquire)) {
         break;
       }
-      Report();
+      Report(read);
       const uint32_t gen = ring_generation_.load(std::memory_order_acquire);
       if (gen != generation) {
         generation = gen;
@@ -674,17 +674,39 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   }
 
   // One line every kReportEvery, on the ring thread, so the log shows whether the game is advancing.
-  void Report() {
+  void Report(uint32_t ring_read) {
     const auto now = Clock::now();
     if (now - last_report_ < kReportEvery) {
       return;
     }
     const double seconds = std::chrono::duration<double>(now - last_report_).count();
     last_report_ = now;
+    const uint64_t interval_swaps = swaps_ - reported_swaps_;
     REXLOG_INFO("[gpu] {:.1f} s: {} swaps ({:.1f}/s), {} draws, {} packets, {} vblanks, {} waits cut short",
-                seconds, swaps_ - reported_swaps_, double(swaps_ - reported_swaps_) / seconds,
+                seconds, interval_swaps, double(interval_swaps) / seconds,
                 draws_ - reported_draws_, packets_ - reported_packets_,
                 vblanks_.load(std::memory_order_relaxed), waits_cut_short_);
+    if (interval_swaps > 0) {
+      freeze_dumped_ = false;
+    } else if (swaps_ > 0 && !freeze_dumped_) {
+      freeze_dumped_ = true;
+      const uint32_t words = ring_words_.load(std::memory_order_acquire);
+      const uint32_t written = words ? (write_pointer_.load(std::memory_order_acquire) & (words - 1)) : 0;
+      REXLOG_WARN("[gpu] freeze watchdog: 0 swaps in {:.1f} s (ring read={} write={} words={} writeback={:08X})",
+                  seconds, ring_read, written, words, read_pointer_writeback_.load(std::memory_order_acquire));
+      if (kernel_state_) {
+        auto threads = kernel_state_->object_table()->GetObjectsByType<rex::system::XThread>();
+        for (const auto& t : threads) {
+          if (!t || !t->is_guest_thread()) continue;
+          auto* ts = t->thread_state();
+          auto* ctx = ts ? ts->context() : nullptr;
+          REXLOG_WARN("[gpu]   thread {:08X} id={} '{}' cpu={} run={} susp={} lr={:08X} r3={:08X}",
+                      t->handle(), t->thread_id(), t->name(), t->active_cpu(), t->is_running() ? 1 : 0,
+                      t->suspend_count(), ctx ? uint32_t(ctx->lr) : 0u, ctx ? ctx->r3.u32 : 0u);
+        }
+      }
+      rex::FlushLogging();
+    }
     reported_swaps_ = swaps_;
     reported_draws_ = draws_;
     reported_packets_ = packets_;
@@ -2349,6 +2371,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
   uint64_t swaps_ = 0, draws_ = 0, packets_ = 0, waits_cut_short_ = 0;
   uint64_t reg_mem_waits_ = 0, reg_mem_wait_ns_ = 0;  // WAIT_REG_MEM that had to wait, and how long in total
   uint64_t reported_swaps_ = 0, reported_draws_ = 0, reported_packets_ = 0;
+  bool freeze_dumped_ = false;
   Clock::time_point last_report_;
 };
 

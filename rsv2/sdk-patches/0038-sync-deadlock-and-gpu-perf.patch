@@ -1,0 +1,650 @@
+diff --git a/include/rex/x360/deko/render.h b/include/rex/x360/deko/render.h
+index 5833ea1..d8dedbd 100644
+--- a/include/rex/x360/deko/render.h
++++ b/include/rex/x360/deko/render.h
+@@ -210,6 +210,7 @@ class RenderDk final : public DestinosNativos {
+   // Recorded before anything of a frame's first slot: what the previous frame's output sampled is read, and the
+   // tiled cache stays off (deko3d never writes it: HowToDeko3d.md, section 6, item 7).
+   void InicioDeTrabajo();
++  void FlushTiledCache();
+   // A Full barrier: transfers (copies, blits) are ordered against the 3D engine (HowToDeko3d.md, section 5.6).
+   void BarreraTransferencia();
+   // The barriers around copy engine transfers (copies, read-backs), only where there is a hazard: before a transfer
+@@ -217,6 +218,7 @@ class RenderDk final : public DestinosNativos {
+   // engine runs its transfers one after another (non-pipelined, with flush), so transfers need nothing between them.
+   void AntesDeTransferir();
+   void AntesDe3D();
++  bool tiled_cache_activo_ = false;
+   bool trabajo_3d_sin_barrera_ = true;  // 3D work since the last Full barrier
+   bool transferencia_sin_barrera_ = false;  // a transfer since the last Full barrier
+   // A depth target's content changed behind the GPU's ZCULL data (a swap of images, a restore by copy): the next 3D
+@@ -497,7 +499,7 @@ class RenderDk final : public DestinosNativos {
+   // `valido_hasta`: the last frame the answer holds without asking again (a game texture until its next fingerprint
+   // check; resolved textures and cubemaps, this frame only).
+   uint32_t PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint32_t& ancho, uint32_t& alto, bool& puntual,
+-                           bool& sin_base, uint64_t& valido_hasta);
++                           bool& sin_base, uint64_t& valido_hasta, bool& es_resuelta);
+   // formato_vista: DkImageFormat_None keeps the image's; a compatible one reinterprets it (signed, sRGB).
+   // estencil: a depth image's stencil (unsigned integer) instead of its depth.
+   uint32_t VistaDe(const ImagenDk& imagen, uint32_t swizzle_guest, uint16_t swizzle_host,
+@@ -618,9 +620,12 @@ class RenderDk final : public DestinosNativos {
+     uint64_t generacion = 0;
+     uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
+     uint16_t tipo = 0;
++    bool es_resuelta = false;
+   };
+   std::array<CacheFetch, 2048> cache_fetch_{};
+-  uint64_t generacion_texturas_ = 1;  // goes up when a resolved texture appears or changes size
++  uint64_t generacion_texturas_ = 1;  // goes up when a resolved texture appears, changes size, or textures evict
++  uint64_t generacion_resueltas_ = 1;  // goes up on resolve swaps so static game textures stay cached
++  std::unordered_set<uint64_t> no_intercambiar_sin_borrado_;  // (base, w, h) pairs that needed restore after swap
+ 
+   // Shaders
+   std::unordered_map<const EntradaShader*, InfoShader> info_shaders_;
+@@ -765,8 +770,9 @@ class RenderDk final : public DestinosNativos {
+   // The previous draw's textures (Dibujar reuses them when the pixel shader and its samplers' fetch words match).
+   struct TexturasPrevias {
+     const EntradaShader* ps = nullptr;
+-    uint64_t trabajo = UINT64_MAX, generacion = 0, valido_hasta = 0;
++    uint64_t trabajo = UINT64_MAX, generacion = 0, generacion_resueltas = 0, valido_hasta = 0;
+     bool toca_coches = false;
++    bool tiene_resuelta = false;
+     uint32_t dir_coches = 0;
+     std::array<uint32_t, 96> fetch{};
+     std::array<DkResHandle, 32> texturas{};
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+index 8bd92cf..400d97a 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_rtl.cpp
+@@ -30,6 +30,7 @@
+ #include <rex/system/xthread.h>
+ #include <rex/thread.h>
+ #include <rex/thread/atomic.h>
++#include <rex/thread/mutex.h>
+ 
+ namespace rex::kernel::xboxkrnl {
+ using namespace rex::system;
+@@ -380,72 +381,93 @@ u32 RtlInitializeCriticalSectionAndSpinCount_entry(ppc_ptr_t<X_RTL_CRITICAL_SECT
+   return xeRtlInitializeCriticalSectionAndSpinCount(cs, cs.guest_address(), spin_count);
+ }
+ 
++static uint32_t LoadOwningThread(const X_RTL_CRITICAL_SECTION* cs) {
++  const uint32_t raw = __atomic_load_n(reinterpret_cast<const uint32_t*>(&cs->owning_thread),
++                                       __ATOMIC_ACQUIRE);
++  return rex::byte_swap(raw);
++}
++
++static void StoreOwningThread(X_RTL_CRITICAL_SECTION* cs, uint32_t thread_id) {
++  const uint32_t raw = rex::byte_swap(thread_id);
++  __atomic_store_n(reinterpret_cast<uint32_t*>(&cs->owning_thread), raw, __ATOMIC_RELEASE);
++}
++
++// Statically initialized critical sections have header.type == 0, which XEvent::InitializeNative
++// would otherwise turn into a manual-reset event and allow concurrent entrants.
++static void EnsureCriticalSectionEvent(X_RTL_CRITICAL_SECTION* cs) {
++  if (cs->header.wait_list_flink != kXObjSignature) {
++    auto global_lock = rex::thread::global_critical_region::AcquireDirect();
++    if (cs->header.wait_list_flink != kXObjSignature) {
++      cs->header.type = 1;  // EventSynchronizationObject (auto reset)
++      cs->header.signal_state = 0;
++      cs->header.wait_list_flink = 0;
++      cs->header.wait_list_blink = 0;
++      XObject::GetNativeObject<XEvent>(REX_KERNEL_STATE(), cs, 1);
++    }
++  }
++}
++
+ void RtlEnterCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
+-  uint32_t cur_thread = XThread::GetCurrentThread()->guest_object();
+-  uint32_t spin_count = cs->header.absolute * 256;
++  const uint32_t cur_thread = XThread::GetCurrentThread()->guest_object();
++  uint32_t spin_count = std::min<uint32_t>(cs->header.absolute * 256u, 256u);
+ 
+-  if (cs->owning_thread == cur_thread) {
+-    // We already own the lock.
++  if (LoadOwningThread(cs) == cur_thread) {
+     rex::thread::atomic_inc(&cs->lock_count);
+     cs->recursion_count++;
+     return;
+   }
+ 
+-  // Spin loop
+-  while (spin_count--) {
++  for (uint32_t i = 0; i < spin_count; ++i) {
+     if (rex::thread::atomic_cas(-1, 0, &cs->lock_count)) {
+-      // Acquired.
+-      cs->owning_thread = cur_thread;
++      StoreOwningThread(cs, cur_thread);
+       cs->recursion_count = 1;
+       return;
+     }
++    if ((i & 31u) == 31u) {
++      rex::thread::MaybeYield();
++    }
+   }
+ 
+   if (rex::thread::atomic_inc(&cs->lock_count) != 0) {
+-    // Create a full waiter.
++    EnsureCriticalSectionEvent(cs);
+     xeKeWaitForSingleObject(reinterpret_cast<void*>(cs.host_address()), 8, 0, 0, nullptr);
+   }
+ 
+-  assert_true(cs->owning_thread == 0);
+-  cs->owning_thread = cur_thread;
++  assert_true(LoadOwningThread(cs) == 0);
++  StoreOwningThread(cs, cur_thread);
+   cs->recursion_count = 1;
+ }
+ 
+ u32 RtlTryEnterCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
+-  uint32_t thread = XThread::GetCurrentThread()->guest_object();
++  const uint32_t thread = XThread::GetCurrentThread()->guest_object();
+ 
+   if (rex::thread::atomic_cas(-1, 0, &cs->lock_count)) {
+-    // Able to steal the lock right away.
+-    cs->owning_thread = thread;
++    StoreOwningThread(cs, thread);
+     cs->recursion_count = 1;
+     return 1;
+-  } else if (cs->owning_thread == thread) {
+-    // Already own the lock.
++  } else if (LoadOwningThread(cs) == thread) {
+     rex::thread::atomic_inc(&cs->lock_count);
+     ++cs->recursion_count;
+     return 1;
+   }
+ 
+-  // Failed to acquire lock.
+   return 0;
+ }
+ 
+ void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
+-  assert_true(cs->owning_thread == XThread::GetCurrentThread()->guest_object());
++  const uint32_t cur_thread = XThread::GetCurrentThread()->guest_object();
++  if (LoadOwningThread(cs) != cur_thread || cs->recursion_count <= 0) {
++    return;
++  }
+ 
+-  // Drop recursion count - if it isn't zero we still have the lock.
+-  assert_true(cs->recursion_count > 0);
+   if (--cs->recursion_count != 0) {
+-    assert_true(cs->recursion_count >= 0);
+-
+     rex::thread::atomic_dec(&cs->lock_count);
+     return;
+   }
+ 
+-  // Not owned - unlock!
+-  cs->owning_thread = 0;
++  StoreOwningThread(cs, 0);
+   if (rex::thread::atomic_dec(&cs->lock_count) != -1) {
+-    // There were waiters - wake one of them.
++    EnsureCriticalSectionEvent(cs);
+     xeKeSetEvent(reinterpret_cast<X_KEVENT*>(cs.host_address()), 1, 0);
+   }
+ }
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+index 57fd161..d281e16 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -584,6 +584,8 @@ u32 NtClearEvent_entry(u32 handle) {
+ void KeInitializeSemaphore_entry(ppc_ptr_t<X_KSEMAPHORE> semaphore_ptr, u32 count, u32 limit) {
+   semaphore_ptr->header.type = 5;  // SemaphoreObject
+   semaphore_ptr->header.signal_state = (uint32_t)count;
++  semaphore_ptr->header.wait_list_flink = 0;
++  semaphore_ptr->header.wait_list_blink = 0;
+   semaphore_ptr->limit = (uint32_t)limit;
+ 
+   auto sem = XObject::GetNativeObject<XSemaphore>(REX_KERNEL_STATE(), semaphore_ptr,
+@@ -1328,6 +1330,12 @@ void ExReleaseReadWriteLock_entry(ppc_ptr_t<X_ERWLOCK> lock_ptr) {
+       xeKeReleaseSemaphore(&lock_ptr->reader_semaphore, 1, readers_waiting_count, 0);
+       return;
+     }
++    if (lock_ptr->writers_waiting_count) {
++      lock_ptr->writers_waiting_count--;
++    }
++    xeKeKfReleaseSpinLock(ctx, &lock_ptr->spin_lock, old_irql);
++    xeKeSetEvent(&lock_ptr->writer_event, 1, 0);
++    return;
+   }
+ 
+   auto readers_entry_count = --lock_ptr->readers_entry_count;
+@@ -1336,7 +1344,9 @@ void ExReleaseReadWriteLock_entry(ppc_ptr_t<X_ERWLOCK> lock_ptr) {
+     return;
+   }
+ 
+-  lock_ptr->writers_waiting_count--;
++  if (lock_ptr->writers_waiting_count) {
++    lock_ptr->writers_waiting_count--;
++  }
+   xeKeKfReleaseSpinLock(ctx, &lock_ptr->spin_lock, old_irql);
+   xeKeSetEvent(&lock_ptr->writer_event, 1, 0);
+ }
+diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
+index af02bc0..4b39fc9 100644
+--- a/src/system/xthread.cpp
++++ b/src/system/xthread.cpp
+@@ -1019,18 +1019,35 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
+ 
+ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
+   auto guest_thread = guest_object<X_KTHREAD>();
++  uint32_t unused_host_suspend_count = 0;
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
++  uint8_t previous_suspend_count = 0;
++  uint8_t new_suspend_count = 0;
++  {
++    std::lock_guard<std::mutex> lock(suspend_mutex_);
++    previous_suspend_count = guest_thread->suspend_count;
++    new_suspend_count = ++guest_thread->suspend_count;
++  }
++  if (out_suspend_count) {
++    *out_suspend_count = previous_suspend_count;
++  }
++  if (new_suspend_count == 0) {
++    return X_STATUS_SUCCESS;
++  }
++  return thread_->Suspend(&unused_host_suspend_count) ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
++#else
+   uint8_t previous_suspend_count =
+       reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)->fetch_add(1);
+   if (out_suspend_count) {
+     *out_suspend_count = previous_suspend_count;
+   }
+ 
+-  uint32_t unused_host_suspend_count = 0;
+   // Wrapped to 0 - treat as not suspended.
+   if (guest_thread->suspend_count == 0) {
+     return X_STATUS_SUCCESS;
+   }
+   return thread_->Suspend(&unused_host_suspend_count) ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
++#endif
+ }
+ 
+ #if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+diff --git a/src/ui/deko3d/presentador.cpp b/src/ui/deko3d/presentador.cpp
+index dbcd73c..20a3c52 100644
+--- a/src/ui/deko3d/presentador.cpp
++++ b/src/ui/deko3d/presentador.cpp
+@@ -807,6 +807,8 @@ class PresentadorDeko3d final : public Presenter {
+     const uint32_t ancho = cadena_.ancho(), alto = cadena_.alto();
+     nucleo_.EmpezarTrabajo(++trabajo_);
+     DkCmdBuf c = nucleo_.comandos();
++    // Presenter shares the DkQueue with RenderDk; ensure tiled cache stays off for single-quad present.
++    dkCmdBufTiledCacheOp(c, DkTiledCacheOp_Disable);
+     nucleo_.BindDescriptores();
+     nucleo_.InvalidarCodigoSiHaceFalta();
+     const bool contador = REXCVAR_GET(switch_contador_fps) && contador_memoria_;
+@@ -818,7 +820,6 @@ class PresentadorDeko3d final : public Presenter {
+     dkImageViewDefaults(&vista, &cadena_.Imagen(imagen));
+     dkCmdBufBindRenderTarget(c, &vista, nullptr);
+     Encuadre(c, ancho, alto);
+-    dkCmdBufClearColorFloat(c, 0, DkColorMask_RGBA, 0, 0, 0, 1);  // the letterbox
+ 
+     GuestOutputProperties propiedades;
+     GuestOutputPaintConfig configuracion;
+@@ -828,11 +829,22 @@ class PresentadorDeko3d final : public Presenter {
+     }
+     // The mailbox does not give the refresher this image again until a newer one has been acquired, and an image
+     // is only destroyed (a new size) after the GPU is idle: it can be used after leaving the lock.
++    bool limpiar_fondo = true;
+     if (indice != UINT32_MAX) {
+       ImagenSalida& s = salidas_[indice];
+       const GuestOutputPaintFlow flujo =
+           GetGuestOutputPaintFlow(propiedades, ancho, alto, 16384, 16384, configuracion);
+       if (flujo.effect_count && s.memoria) {
++        const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
++        if (flujo.output_x <= 0 && flujo.output_y <= 0 &&
++            flujo.output_x + int32_t(salida_ancho) >= int32_t(ancho) &&
++            flujo.output_y + int32_t(salida_alto) >= int32_t(alto)) {
++          limpiar_fondo = false;
++        }
++        if (limpiar_fondo) {
++          dkCmdBufClearColorFloat(c, 0, DkColorMask_RGBA, 0, 0, 0, 1);  // the letterbox
++          limpiar_fondo = false;
++        }
+         uint32_t invalidar = DkInvalidateFlags_Image;
+         if (s.version_descriptor != s.version) {
+           DkImageView v;
+@@ -845,7 +857,6 @@ class PresentadorDeko3d final : public Presenter {
+         }
+         // The ring thread's writes into the image end before it is sampled (the GPU overlaps submissions)
+         dkCmdBufBarrier(c, DkBarrier_Fragments, invalidar);
+-        const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
+         const float x0 = float(flujo.output_x) / float(ancho) * 2 - 1;
+         const float x1 = float(flujo.output_x + int32_t(salida_ancho)) / float(ancho) * 2 - 1;
+         const float y0 = 1 - float(flujo.output_y) / float(alto) * 2;
+@@ -966,6 +977,9 @@ class PresentadorDeko3d final : public Presenter {
+         }
+       }
+     }
++    if (limpiar_fondo) {
++      dkCmdBufClearColorFloat(c, 0, DkColorMask_RGBA, 0, 0, 0, 1);
++    }
+     if (contador) {
+       PintarContador(c, ancho, alto);
+     }
+diff --git a/src/x360/deko/destinos.cpp b/src/x360/deko/destinos.cpp
+index d06f321..8a5d889 100644
+--- a/src/x360/deko/destinos.cpp
++++ b/src/x360/deko/destinos.cpp
+@@ -62,6 +62,8 @@ REXCVAR_DEFINE_BOOL(nfsmw_nativo_intercambiar_sin_borrado, true, "NFSMW",
+                     "Renderizador nativo (20/09): intercambiar la imagen tambien cuando la orden de resolve no "
+                     "borra el destino. Se lleva por delante la copia de 1600x1600 del segundo mapa de sombras "
+                     "(2,4 ms reales). Si el juego dibuja encima sin borrar, se restaura");
++REXCVAR_DEFINE_BOOL(nfsmw_dk_tiled_cache, true, "NFSMW",
++                    "deko3d: enable Maxwell 64x64 hardware tiled cache to cut DRAM bandwidth on scene overdraw");
+ REXCVAR_DEFINE_BOOL(nfsmw_nativo_sombra_minimo, true, "NFSMW",
+                     "Renderizador nativo (25/09, build 184): el mapa de sombras del mundo ya no se restaura copiando "
+                     "1600x1600; los coches se dibujan sobre el destino borrado y el mundo muestrea el minimo de las dos "
+@@ -526,16 +528,29 @@ void RenderDk::InicioDeTrabajo() {
+   // is done before this one's draws; the caches forget what the CPU rewrote in this slot's memory.
+   dkCmdBufBarrier(cmd, DkBarrier_Fragments,
+                   DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors);
+-  dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
++  tiled_cache_activo_ = REXCVAR_GET(nfsmw_dk_tiled_cache) && !perfilando_;
++  if (tiled_cache_activo_) {
++    dkCmdBufSetTileSize(cmd, 64, 64);
++    dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Enable);
++  } else {
++    dkCmdBufTiledCacheOp(cmd, DkTiledCacheOp_Disable);
++  }
+   nucleo_.BindDescriptores();
+   OlvidarEstado();
+ }
+ 
++void RenderDk::FlushTiledCache() {
++  if (tiled_cache_activo_) {
++    dkCmdBufTiledCacheOp(nucleo_.comandos(), DkTiledCacheOp_Flush);
++  }
++}
++
+ void RenderDk::CerrarTrabajo() {
+   if (!nucleo_.TrabajoAbierto()) {
+     return;
+   }
+   EmitirCieloPendiente();  // the deferred sky belongs to this work's pass
++  FlushTiledCache();
+   // The fence is released by the 3D engine: a transfer still running on the copy engine is waited for first (the
+   // read-backs are read when the fence has passed).
+   if (transferencia_sin_barrera_) {
+@@ -610,6 +625,7 @@ void RenderDk::OlvidarEstado() {
+ }
+ 
+ void RenderDk::BarreraTransferencia() {
++  FlushTiledCache();
+   dkCmdBufBarrier(nucleo_.comandos(), DkBarrier_Full, DkInvalidateFlags_Image);
+   ++barreras_;
+ }
+@@ -624,6 +640,7 @@ void RenderDk::AntesDeTransferir() {
+ 
+ void RenderDk::AntesDe3D() {
+   if (transferencia_sin_barrera_) {
++    FlushTiledCache();
+     // The transfer is done and the texture caches forget the old texels (and ZCULL, if a depth changed).
+     dkCmdBufBarrier(nucleo_.comandos(), DkBarrier_Full,
+                     DkInvalidateFlags_Image | (invalidar_zcull_ ? DkInvalidateFlags_Zcull : 0u));
+@@ -632,6 +649,7 @@ void RenderDk::AntesDe3D() {
+     invalidar_zcull_ = false;
+     copia3d_pendiente_ = false;
+   } else if (copia3d_pendiente_) {
++    FlushTiledCache();
+     // A 3D copy: what it wrote is sampled from now on, and its source may be written (cleared, drawn on) next.
+     dkCmdBufBarrier(nucleo_.comandos(), DkBarrier_Fragments,
+                     DkInvalidateFlags_Image | (invalidar_zcull_ ? DkInvalidateFlags_Zcull : 0u));
+@@ -680,6 +698,7 @@ bool RenderDk::Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
+     rop_sin_barrera_ = false;
+   }
+   if (rop_sin_barrera_ || copia3d_pendiente_) {
++    FlushTiledCache();
+     // The source was drawn (or copied into) since the last barrier: its writes must reach the texture units.
+     dkCmdBufBarrier(cmd, DkBarrier_Fragments,
+                     DkInvalidateFlags_Image | (invalidar_zcull_ ? DkInvalidateFlags_Zcull : 0u));
+@@ -997,6 +1016,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
+     if (r.imagen.ancho == ancho && r.imagen.alto == alto && r.imagen.formato == formato_host) {
+       if (r.formato_guest != formato || r.imagen.intercambio_rb != intercambio_rb) {
+         ++generacion_texturas_;  // changes the swizzle it is sampled with
++        ++generacion_resueltas_;
+       }
+       r.formato_guest = formato;
+       r.imagen.intercambio_rb = intercambio_rb;
+@@ -1041,6 +1061,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
+       vuelta.imagen.intercambio_rb = intercambio_rb;
+       vuelta.uso = uso_resueltas_;
+       ++generacion_texturas_;  // that address is sampled from this image again
++      ++generacion_resueltas_;
+       return &resueltas_.emplace(base, std::move(vuelta)).first->second;
+     }
+   }
+@@ -1070,6 +1091,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
+   REXLOG_INFO("[deko3d] textura resuelta en {:08X}, {}x{}, formato {}{}", base, ancho, alto, formato,
+               profundidad ? " (profundidad)" : "");
+   ++generacion_texturas_;  // that address is now sampled from the resolved texture
++  ++generacion_resueltas_;
+   return &resueltas_.emplace(base, std::move(r)).first->second;
+ }
+ 
+@@ -1390,6 +1412,11 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
+                           alto == destino_render->alto && resuelta->imagen.ancho == destino_render->ancho &&
+                           resuelta->imagen.alto == destino_render->alto &&
+                           resuelta->imagen.formato == destino_render->formato;
++      const uint64_t clave_par = (uint64_t(base_resuelta) << 24) |
++                                 (uint64_t(destino_render->ancho & 0xFFFu) << 12) |
++                                 uint64_t(destino_render->alto & 0xFFFu);
++      const bool permitir_sin_borrado =
++          REXCVAR_GET(nfsmw_nativo_intercambiar_sin_borrado) && !no_intercambiar_sin_borrado_.count(clave_par);
+       if (frontal && uint32_t(cx0) < destino_render->ancho && ancho && alto) {
+         if (frontal_.pendiente && frontal_.base != base_resuelta) {
+           MaterializarFrontal();
+@@ -1401,7 +1428,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
+         SombraMinimoResueltaEscrita(base_resuelta);
+         ++frontales_ahorrados_;
+       } else if (sin_copia && entero && !encoger && !se_lee && !volcando_ &&
+-                 (borrar_color || REXCVAR_GET(nfsmw_nativo_intercambiar_sin_borrado))) {
++                 (borrar_color || permitir_sin_borrado)) {
+         AntesDeCambiarDestino(destino_render);
+         IntercambiarImagenes(*destino_render, resuelta->imagen);
+         destino_render->contenido_invalido = !borrar_color;
+@@ -1541,6 +1568,7 @@ void RenderDk::HacerBorradoPendiente(ImagenDk& destino) {
+   EmitirCieloPendiente();
+   AntesDe3D();
+   MarcarGpu(kGpuBorrados);
++  FlushTiledCache();
+   const DkImageView vista = VistaCompleta(destino.imagen);
+   if (destino.profundidad) {
+     dkCmdBufBindRenderTargets(nucleo_.comandos(), nullptr, 0, &vista);
+@@ -1604,6 +1632,7 @@ void RenderDk::BorrarRectangulo(ImagenDk& destino, int32_t x0, int32_t y0, int32
+   CompletarBanda(destino, destino.alto, false, 0);
+   AntesDe3D();
+   MarcarGpu(kGpuBorrados);
++  FlushTiledCache();
+   DkCmdBuf cmd = nucleo_.comandos();
+   const DkImageView vista = VistaCompleta(destino.imagen);
+   if (destino.profundidad) {
+@@ -1679,6 +1708,7 @@ void RenderDk::CompletarBanda(ImagenDk& destino, uint32_t hasta, bool ligado, ui
+   EmitirCieloPendiente();
+   AntesDe3D();
+   MarcarGpu(kGpuBorrados);
++  FlushTiledCache();
+   const DkImageView vista = VistaCompleta(destino.imagen);
+   if (destino.profundidad) {
+     dkCmdBufBindRenderTargets(nucleo_.comandos(), nullptr, 0, &vista);
+@@ -1711,7 +1741,8 @@ void RenderDk::IntercambiarImagenes(ImagenDk& destino, ImagenDk& resuelta) {
+   std::swap(destino.imagen, resuelta.imagen);
+   std::swap(destino.memoria, resuelta.memoria);
+   std::swap(destino.serie, resuelta.serie);  // the descriptors go with their image
+-  ++generacion_texturas_;  // the address now samples another image: the per-fetch cache looks again
++  ++generacion_resueltas_;  // only resolved fetch cache entries need re-lookup; static textures stay cached
++  copia3d_pendiente_ = true;  // flush tiled cache and invalidate L1 image cache before next draw samples resuelta
+   borrado_previo_.erase(destino.serie);  // the target holds another image: its last clear no longer holds
+   OlvidarEstado();  // the bound target, if it was this one, is another image now
+   invalidar_zcull_ |= destino.profundidad;
+@@ -1732,6 +1763,12 @@ void RenderDk::RestaurarContenido(ImagenDk& destino, bool para_resolver) {
+   if (!para_resolver && SombraMinimoEnVezDeRestaurar(destino)) {
+     return;
+   }
++  if (!destino.profundidad && no_intercambiar_sin_borrado_.size() < 128) {
++    const uint64_t clave_par = (uint64_t(destino.resuelta_base) << 24) |
++                               (uint64_t(destino.ancho & 0xFFFu) << 12) |
++                               uint64_t(destino.alto & 0xFFFu);
++    no_intercambiar_sin_borrado_.insert(clave_par);
++  }
+   AsegurarTrabajo();
+   EmitirCieloPendiente();
+   if (!Copiar3D(it->second.imagen, 0, 0, destino.ancho, destino.alto, destino, 0, 0)) {
+@@ -2334,6 +2371,7 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
+   const uint32_t ranura = VistaDe(origen, 0x688 /* RGBA */, 0x688);
+   const uint32_t ranura_tabla = VistaDe(rampa_tabla_, 0x688, 0x688);
+   DkCmdBuf cmd = nucleo_.comandos();
++  FlushTiledCache();
+   // The presenter may still be sampling this image from its previous paint (rex/ui/deko3d/presentador.h).
+   dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+   const DkImageView vista = VistaCompleta(salida);
+diff --git a/src/x360/deko/dibujos.cpp b/src/x360/deko/dibujos.cpp
+index 9f04556..e6eef10 100644
+--- a/src/x360/deko/dibujos.cpp
++++ b/src/x360/deko/dibujos.cpp
+@@ -67,6 +67,7 @@ REXCVAR_DEFINE_INT32(nfsmw_dk_envio_parcial, 256, "NFSMW",
+                      "(Dead Space 3 en peleas: la GPU parada 2-10 ms por fotograma esperando a que se cerrara el "
+                      "trabajo; gears2-nx 0039)")
+     .range(0, 100000);
++REXCVAR_DECLARE(bool, nfsmw_dk_tiled_cache);
+ REXCVAR_DEFINE_BOOL(nfsmw_nativo_z_temprana, true, "NFSMW",
+                     "Renderizador nativo (20/09): en los dibujos que prueban la profundidad pero NO la "
+                     "escriben (humo, particulas, cristales, calcomanias), declarar EarlyFragmentTests en el "
+@@ -748,6 +749,7 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
+   categoria_pase_ = categoria;
+   const bool borrar_z = imagenes[4] && imagenes[4]->borrado_pendiente;
+   MarcarGpu(borrar_z ? kGpuBorrados : categoria);
++  FlushTiledCache();
+   DkCmdBuf cmd = nucleo_.comandos();
+   dkCmdBufBindRenderTargets(cmd, colores, n, imagenes[4] ? &vista_z : nullptr);
+   // The clears the game asked for when it resolved, done now that the targets are bound (nfsmw_dk_borrado_z_aplazado,
+@@ -1096,8 +1098,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+   if (const int32_t cada = REXCVAR_GET(nfsmw_dk_envio_parcial);
+       cada > 0 && ++dibujos_sin_envio_ >= uint32_t(cada) && nucleo_.TrabajoAbierto()) {
+     dibujos_sin_envio_ = 0;
++    FlushTiledCache();
+     nucleo_.EnviarParcial();
+-    dkCmdBufTiledCacheOp(nucleo_.comandos(), DkTiledCacheOp_Disable);
++    tiled_cache_activo_ = REXCVAR_GET(nfsmw_dk_tiled_cache) && !perfilando_;
++    if (tiled_cache_activo_) {
++      dkCmdBufSetTileSize(nucleo_.comandos(), 64, 64);
++      dkCmdBufTiledCacheOp(nucleo_.comandos(), DkTiledCacheOp_Enable);
++    } else {
++      dkCmdBufTiledCacheOp(nucleo_.comandos(), DkTiledCacheOp_Disable);
++    }
+     nucleo_.BindDescriptores();
+     OlvidarEstado();
+     g_.pase_valido = false;
+@@ -1414,7 +1423,9 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+   // read of the cars' shadow texture, whose reads feed the shadow minimum's guard).
+   bool texturas_reusadas = false;
+   if (ps && texturas_previas_.ps == ps && texturas_previas_.trabajo == trabajo_ &&
+-      texturas_previas_.generacion == generacion_texturas_ && fotograma_ <= texturas_previas_.valido_hasta &&
++      texturas_previas_.generacion == generacion_texturas_ &&
++      (!texturas_previas_.tiene_resuelta || texturas_previas_.generacion_resueltas == generacion_resueltas_) &&
++      fotograma_ <= texturas_previas_.valido_hasta &&
+       !texturas_previas_.toca_coches && texturas_previas_.dir_coches == dir_coches) {
+     bool iguales = true;
+     for (const SamplerShader& sampler : ps->samplers) {
+@@ -1439,6 +1450,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+   }
+   uint64_t valido_minimo = UINT64_MAX;
+   bool toca_coches = false;
++  bool tiene_resuelta = false;
+   if (ps && !texturas_reusadas) {
+     for (const SamplerShader& sampler : ps->samplers) {
+       if (sampler.registro >= 16) {
+@@ -1446,14 +1458,17 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+       }
+       const uint32_t* fetch = r + kRegFetch + uint32_t(sampler.registro) * 6;
+       CacheFetch& cache = cache_fetch_[ClaveFetch(fetch) & (cache_fetch_.size() - 1)];
+-      if (!(fotograma_ <= cache.valido_hasta && cache.generacion == generacion_texturas_ &&
++      const uint64_t gen_actual = cache.es_resuelta ? generacion_resueltas_ : generacion_texturas_;
++      if (!(fotograma_ <= cache.valido_hasta && cache.generacion == gen_actual &&
+             cache.tipo == sampler.tipo &&
+             std::memcmp(cache.fetch.data(), fetch, sizeof(cache.fetch)) == 0)) {
+         bool puntual = false;
+         bool sin_base = false;
++        bool es_resuelta = false;
+         uint32_t ancho = 0, alto = 0;
+         uint64_t valido_hasta = fotograma_;
+-        const uint32_t ranura = PrepararTextura(fetch, sampler.tipo, ancho, alto, puntual, sin_base, valido_hasta);
++        const uint32_t ranura =
++            PrepararTextura(fetch, sampler.tipo, ancho, alto, puntual, sin_base, valido_hasta, es_resuelta);
+         cache.valido_hasta = valido_hasta;
+         cache.sampler = SamplerDe(fetch, puntual, sin_base);
+         cache.ranura = ranura;
+@@ -1461,9 +1476,11 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+         cache.alto = alto;
+         cache.tipo = sampler.tipo;
+         cache.fotograma = fotograma_;
+-        cache.generacion = generacion_texturas_;
++        cache.es_resuelta = es_resuelta;
++        cache.generacion = es_resuelta ? generacion_resueltas_ : generacion_texturas_;
+         std::memcpy(cache.fetch.data(), fetch, sizeof(cache.fetch));
+       }
++      tiene_resuelta |= cache.es_resuelta;
+       valido_minimo = std::min(valido_minimo, cache.valido_hasta);
+       const DkResHandle h = dkMakeTextureHandle(cache.ranura, cache.sampler);
+       if (!tex0_ancho) {
+@@ -1499,6 +1516,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
+     texturas_previas_.ps = ps;
+     texturas_previas_.trabajo = trabajo_;
+     texturas_previas_.generacion = generacion_texturas_;
++    texturas_previas_.generacion_resueltas = generacion_resueltas_;
++    texturas_previas_.tiene_resuelta = tiene_resuelta;
+     texturas_previas_.valido_hasta = valido_minimo;
+     texturas_previas_.toca_coches = toca_coches || sombra_minimo_dibujo;
+     texturas_previas_.dir_coches = dir_coches;
+diff --git a/src/x360/deko/texturas.cpp b/src/x360/deko/texturas.cpp
+index f572b49..3cf3db7 100644
+--- a/src/x360/deko/texturas.cpp
++++ b/src/x360/deko/texturas.cpp
+@@ -782,12 +782,13 @@ bool RenderDk::LeerVolumen(const uint32_t* f, const FormatoDk& tf, uint32_t bloq
+ // ---- The texture of a fetch constant
+ 
+ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint32_t& ancho_out, uint32_t& alto_out,
+-                                   bool& puntual, bool& sin_base_out, uint64_t& valido_hasta) {
++                                   bool& puntual, bool& sin_base_out, uint64_t& valido_hasta, bool& es_resuelta) {
+   ancho_out = 0;  // 0 = unknown (1/size is not written)
+   alto_out = 0;
+   puntual = false;
+   sin_base_out = false;
+   valido_hasta = fotograma_;
++  es_resuelta = false;
+   if ((f[0] & 0x3) != uint32_t(xenos::FetchConstantType::kTexture)) {
+     return VaciaDe(tipo_shader);
+   }
+@@ -835,6 +836,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+     const uint32_t ancho_fetch = (f[2] & 0x1FFF) + 1, alto_fetch = ((f[2] >> 13) & 0x1FFF) + 1;
+     const int filtro_prof = (formato == 22 || formato == 23) ? 1 : 0;
+     if (const ImagenDk* resuelta = TexturaResuelta(base & 0x1FFFFFFF, ancho_fetch, alto_fetch, filtro_prof)) {
++      es_resuelta = true;
+       // Read taller than it is, at its own width: depth resolves stacked in memory (Dead Space 3's shadow cascades).
+       // Sampled alone, the first cascade was stretched over all of them: wrong sun shadows everywhere.
+       if (resuelta->profundidad && ancho_fetch == resuelta->ancho && alto_fetch > resuelta->alto &&
+@@ -1015,6 +1017,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+                   caras[c]->ancho >= ancho && caras[c]->alto >= alto;
+     }
+     if (resueltas) {
++      es_resuelta = true;
+       TexturaDk& cubo_resuelto = texturas_[clave ^ 0x9E3779B97F4A7C15ull];
+       if (!cubo_resuelto.imagen.viva) {
+         if (!CrearImagen(cubo_resuelto.imagen, DkImageType_Cubemap, DkImageFormat_RGBA8_Unorm, ancho, alto, 1, 1, 0,
+@@ -1091,6 +1094,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
+                   capas[z]->ancho >= ancho && capas[z]->alto >= alto;
+     }
+     if (resueltas) {
++      es_resuelta = true;
+       VolumenResuelto& v = volumenes_resueltos_[clave];
+       if (!v.imagen.viva) {
+         if (!CrearImagen(v.imagen, DkImageType_3D, DkImageFormat_RGBA8_Unorm, ancho, alto, fondo, 1, 0,
+@@ -1472,6 +1476,7 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
+   }
+   if (soltadas) {
+     ++generacion_texturas_;  // the per-fetch cache may name them
++    ++generacion_resueltas_;
+     REXLOG_INFO("[deko3d] texturas: {} soltadas ({} MB); quedan {} ({} MB)", soltadas, bytes >> 20, texturas_.size(),
+                 bytes_texturas_ >> 20);
+   }
