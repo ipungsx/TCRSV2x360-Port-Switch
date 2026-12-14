@@ -189,7 +189,7 @@ struct Biblioteca::Datos {
   std::unordered_map<uint32_t, const EntradaShader*> por_direccion;
   struct Validada {
     const EntradaShader* entrada;
-    uint32_t palabras, primera, media, ultima;
+    uint32_t palabras, primera, q1, media, q3, ultima;
   };
   std::unordered_map<uint32_t, Validada> validadas;
   std::unordered_map<uint64_t, const EntradaShader*> aprendidas;
@@ -325,8 +325,9 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
   if (fisica && n) {
     if (auto it = d.validadas.find(fisica & 0x1FFFFFFF); it != d.validadas.end()) {
       const Datos::Validada& v = it->second;
-      if (v.palabras == n && v.primera == microcodigo[0] && v.media == microcodigo[n / 2] &&
-          v.ultima == microcodigo[n - 1]) {
+      if (v.entrada->vertices == vertices && v.palabras == n && v.primera == microcodigo[0] &&
+          v.q1 == microcodigo[n / 4] && v.media == microcodigo[n / 2] &&
+          v.q3 == microcodigo[(n * 3) / 4] && v.ultima == microcodigo[n - 1]) {
         ++d.estadisticas.por_direccion;
         return v.entrada;
       }
@@ -349,8 +350,8 @@ const EntradaShader* Biblioteca::Identificar(bool vertices, uint32_t fisica,
       if (distintas <= std::max<size_t>(3, microcodigo.size() / 8)) {
         ++d.estadisticas.por_direccion;
         if (vertices) d.aprendidas[huella] = it->second;
-        d.validadas[fisica & 0x1FFFFFFF] = {it->second, uint32_t(n), microcodigo[0], microcodigo[n / 2],
-                                            microcodigo[n - 1]};
+        d.validadas[fisica & 0x1FFFFFFF] = {it->second, uint32_t(n), microcodigo[0], microcodigo[n / 4],
+                                            microcodigo[n / 2], microcodigo[(n * 3) / 4], microcodigo[n - 1]};
         return it->second;
       }
       ++d.estadisticas.direccion_rechazada;

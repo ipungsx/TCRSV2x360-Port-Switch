@@ -156,10 +156,39 @@ REXCVAR_DEFINE_INT32(rsv2_trazas_max, 20, "RSV2", "Trazas de fotograma como much
 REXCVAR_DEFINE_BOOL(rsv2_perfil_pilas, true, "RSV2",
                     "Crea logs/rex/perfil_pilas.flag al arrancar: el perfil de CPU muestrea las pilas de cada hilo "
                     "(rex_perfil.log), algo mas lento");
+REXCVAR_DECLARE(int32_t, switch_escala_sombras);
+REXCVAR_DEFINE_BOOL(rsv2_sombra_pcf_rapido, false, "RSV2",
+                    "Use 9-tap/fast shadow PCF instead of 16-tap on ShadowDepthTest");
+REXCVAR_DEFINE_BOOL(rsv2_motion_blur, true, "RSV2",
+                    "Render motion blur velocity prepass and post-process effect");
+REXCVAR_DEFINE_BOOL(rsv2_bloom, true, "RSV2",
+                    "Render bloom downsample/blur passes and post-process glow");
+REXCVAR_DEFINE_BOOL(rsv2_film_grain, true, "RSV2",
+                    "Enable film grain noise in post-processing");
+REXCVAR_DEFINE_BOOL(rsv2_distorsion_post, true, "RSV2",
+                    "Enable post-process screen distortion and edge blur");
+REXCVAR_DEFINE_BOOL(rsv2_refraccion, true, "RSV2",
+                    "Render heat haze and glass refraction sub-screen resolves");
+REXCVAR_DEFINE_BOOL(rsv2_niebla, true, "RSV2",
+                    "Render full-screen distance fog pass");
 #endif
 
 namespace rsv2::gpu {
 namespace {
+
+#if RSV2_DEKO3D
+// Exact container hashes from rsv2_shaders.dslib for optional render-pass controls.
+bool EsMegaPostProcess(uint64_t h) {
+  return h == 0x2d602efd2f28c9bbULL || h == 0x0bdd3c9f61c3b014ULL || h == 0x6c12ff0e4143eb95ULL;
+}
+bool EsShadowDepthTest(uint64_t h) {
+  return h == 0x4d8aa31123619342ULL || h == 0xc72b36807dfe2c82ULL || h == 0xee4b072c12894543ULL;
+}
+bool EsBlurShadow(uint64_t h) {
+  return h == 0xd95d2c7d4e8e173bULL || h == 0xddc46a4e0a601ad8ULL;
+}
+bool EsDistanceFog(uint64_t h) { return h == 0x46dd53f0f9ccdcfdULL; }
+#endif
 
 // The gamma ramp D3DDevice_SetGammaRamp left (rsv2_cpu.cpp hooks it), waiting for the ring thread's next present.
 std::mutex g_rampa_cerrojo;
@@ -473,6 +502,34 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         rex::memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(address), value);
         GuestSeesGpuProgress();
       }
+    }
+  }
+
+  template <typename Fn>
+  void WriteRegisterBatch(uint32_t index, uint32_t n, Fn&& next_word) {
+#if RSV2_DEKO3D
+    if (index >= 0x4000 && n > 0 && index + n <= 0x4800) {
+      bool vs_changed = false;
+      bool ps_changed = false;
+      uint32_t* dst = registers_.data() + index;
+      for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t v = next_word();
+        if (dst[i] != v) {
+          dst[i] = v;
+          if (index + i < 0x4400) {
+            vs_changed = true;
+          } else {
+            ps_changed = true;
+          }
+        }
+      }
+      if (vs_changed) ++generacion_constantes_vs_;
+      if (ps_changed) ++generacion_constantes_ps_;
+      return;
+    }
+#endif
+    for (uint32_t i = 0; i < n; ++i) {
+      WriteRegister(index + i, next_word());
     }
   }
 
@@ -948,9 +1005,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         const uint32_t base = ConstantBase(type_index);
         if (base != UINT32_MAX) {
           const uint32_t index = base + (type_index & 0x7FF);
-          for (uint32_t i = 1; i < count; ++i) {
-            WriteRegister(index + i - 1, data.Read());
-          }
+          WriteRegisterBatch(index, count - 1, [&] { return data.Read(); });
         }
         break;
       }
@@ -959,9 +1014,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         // First word: the register index; the rest is written consecutively.
         if (count < 1) break;
         const uint32_t index = data.Read() & 0xFFFF;
-        for (uint32_t i = 1; i < count; ++i) {
-          WriteRegister(index + i - 1, data.Read());
-        }
+        WriteRegisterBatch(index, count - 1, [&] { return data.Read(); });
         break;
       }
       case xenos::PM4_LOAD_ALU_CONSTANT: {
@@ -974,9 +1027,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
         if (base != UINT32_MAX) {
           const uint8_t* source = memory_->TranslatePhysical(address);
           const uint32_t index = base + (type_index & 0x7FF);
-          for (uint32_t i = 0; i < n; ++i) {
-            WriteRegister(index + i, rex::memory::load_and_swap<uint32_t>(source + size_t(i) * 4));
-          }
+          uint32_t off = 0;
+          WriteRegisterBatch(index, n, [&] {
+            const uint32_t v = rex::memory::load_and_swap<uint32_t>(source + size_t(off) * 4);
+            ++off;
+            return v;
+          });
         }
         break;
       }
@@ -1059,7 +1115,10 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
                         (Register(g::XE_GPU_REG_RB_COPY_DEST_PITCH) >> 16) & 0x3FFF,
                         (Register(g::XE_GPU_REG_RB_COPY_DEST_INFO) >> 7) & 0x3F);
           }
-          destinos_->Copiar(rex::x360::LeerRegistrosCopia(registers_.data()));
+          const rex::x360::RegistrosCopia copy_reg = rex::x360::LeerRegistrosCopia(registers_.data());
+          if (!SkipResolveByOptions(copy_reg)) {
+            destinos_->Copiar(copy_reg);
+          }
           break;
         }
         Draw();
@@ -1169,6 +1228,60 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
 
 
+  bool SkipResolveByOptions(const rex::x360::RegistrosCopia& reg) {
+    const uint32_t control = reg.rb_copy_control;
+    const uint32_t cmd = (control >> 20) & 0x3;
+    const bool copiar =
+        cmd == uint32_t(xenos::CopyCommand::kRaw) || cmd == uint32_t(xenos::CopyCommand::kConvert);
+    const bool clr_c = (control >> 8) & 1u;
+    const bool clr_z = (control >> 9) & 1u;
+    if (!copiar || clr_c || clr_z) return false;
+    const uint32_t src = control & 0x7;
+    const uint32_t pitch = reg.rb_surface_info & 0x3FFF;
+    const uint32_t c0_base = reg.rb_color_info[0] & 0xFFF;
+    const uint32_t c0_fmt = (reg.rb_color_info[0] >> 16) & 0xF;
+    const uint32_t dst_base = reg.rb_copy_dest_base & 0x1FFFFFFF;
+    const uint32_t dst_fmt = (reg.rb_copy_dest_info >> 7) & 0x3F;
+    const uint32_t dst_h = (reg.rb_copy_dest_pitch >> 16) & 0x3FFF;
+    if (REXCVAR_GET(switch_escala_sombras) == 0 && src >= 4 && pitch == 880) {
+      return true;
+    }
+    if (!REXCVAR_GET(rsv2_motion_blur) && src == 0 && c0_base == 0x2D0 && c0_fmt == 6 && dst_fmt == 31) {
+      return true;
+    }
+    if (!REXCVAR_GET(rsv2_bloom) && src == 0 && c0_base == 0x5A0 &&
+        (pitch == 640 || pitch == 320 || pitch == 160)) {
+      return true;
+    }
+    if (src == 0 && pitch == 1280 && dst_fmt == 6) {
+      bool subrect = dst_h > 0 && dst_h < 720;
+      if (!subrect && (reg.fetch_vertices[0] & 0x3) == 3) {
+        if (const uint8_t* v = memory_->TranslatePhysical(reg.fetch_vertices[0] & ~uint32_t(0x3))) {
+          const auto end = static_cast<xenos::Endian>(reg.fetch_vertices[1] & 0x3);
+          float pts[6];
+          for (uint32_t i = 0; i < 6; ++i) {
+            uint32_t w;
+            std::memcpy(&w, v + i * 4, 4);
+            w = xenos::GpuSwap(w, end);
+            std::memcpy(&pts[i], &w, 4);
+          }
+          const float rw = std::max({pts[0], pts[2], pts[4]}) - std::min({pts[0], pts[2], pts[4]});
+          const float rh = std::max({pts[1], pts[3], pts[5]}) - std::min({pts[1], pts[3], pts[5]});
+          if (rw > 0.0f && rh > 0.0f && (rw < 1279.0f || rh < 719.0f)) {
+            subrect = true;
+          }
+        }
+      }
+      if (subrect) {
+        refraction_bases_.insert(dst_base);
+        if (!REXCVAR_GET(rsv2_refraccion)) return true;
+      } else if (!REXCVAR_GET(rsv2_refraccion) && refraction_bases_.count(dst_base)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // An IM_LOAD / IM_LOAD_IMMEDIATE of type 0 (VS) or 1 (PS), its microcode in microcode_ (host order).
   void ShaderLoaded(uint32_t type, uint32_t physical) {
     const rex::x360::EntradaShader* entry = rsv2::shaders::Global().Identificar(type == 0, physical, microcode_);
@@ -1176,13 +1289,9 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       ps_ = entry;
       return;
     }
-    // The same vertex shader loaded again from the same address (D3D reloads it for every draw that sets it): its
-    // patched microcode and generation are the ones already here. Checked by length and three words, as the library
-    // does, instead of copying and hashing it again.
-    const size_t n = microcode_.size();
-    if (physical && entry && entry == vs_ && physical == vs_physical_ && n && n == vs_microcode_.size() &&
-        microcode_[0] == vs_microcode_[0] && microcode_[n / 2] == vs_microcode_[n / 2] &&
-        microcode_[n - 1] == vs_microcode_[n - 1]) {
+    // Same vertex shader reloaded from the same address: compare full microcode to avoid patched-fetch collisions.
+    if (physical && entry && entry == vs_ && physical == vs_physical_ && !microcode_.empty() &&
+        microcode_ == vs_microcode_) {
       return;
     }
     vs_physical_ = physical;
@@ -1289,12 +1398,38 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     }
     // Diagnostics (Report): formats and primitive types of what is sent.
     const uint32_t mask = Register(rex::graphics::XE_GPU_REG_RB_COLOR_MASK);
+    const uint32_t pitch = Register(g::XE_GPU_REG_RB_SURFACE_INFO) & 0x3FFF;
+    const uint32_t c0_info = Register(g::XE_GPU_REG_RB_COLOR_INFO);
+    const uint32_t c0_base = c0_info & 0xFFF;
+    const uint32_t c0_fmt = (c0_info >> 16) & 0xF;
     // The tiled scene Z-prepass writes depth only; the opaque color pass follows with zWrite=1 and GEQUAL,
     // so skipping it avoids Z24S8 depth mismatches while keeping pre-tiling depth and stencil passes intact.
     const bool stencil_enable = (Register(g::XE_GPU_REG_RB_DEPTHCONTROL) & 0x1) != 0;
     const bool in_tiling = (bin_select_ & 0xFFFFFFFFu) != 0xFFFFFFFFu;
     if ((msaa == 1 || in_tiling) && !stencil_enable && (depth_only || (mask & 0xF) == 0)) {
       return;
+    }
+    // Optional performance skips configured from the Graphics Options menu (all off by default).
+    if (REXCVAR_GET(switch_escala_sombras) == 0) {
+      if (pitch == 880) return;
+      if (ps_ && (EsShadowDepthTest(ps_->huella_contenedor) || EsBlurShadow(ps_->huella_contenedor))) return;
+    }
+    if (!REXCVAR_GET(rsv2_bloom) && !depth_only && c0_base == 0x5A0 &&
+        (pitch == 640 || pitch == 320 || pitch == 160)) {
+      return;
+    }
+    if (!REXCVAR_GET(rsv2_niebla) && ps_ && EsDistanceFog(ps_->huella_contenedor)) {
+      return;
+    }
+    if (!REXCVAR_GET(rsv2_refraccion) && !refraction_bases_.empty() && ps_) {
+      for (const rex::x360::SamplerShader& s : ps_->samplers) {
+        if (s.registro >= 16) continue;
+        const uint32_t f0 = Register(0x4800 + uint32_t(s.registro) * 6);
+        if ((f0 & 0x3) != uint32_t(xenos::FetchConstantType::kTexture)) continue;
+        const uint32_t f1 = Register(0x4801 + uint32_t(s.registro) * 6);
+        const uint32_t tex_base = ((f1 >> 12) << 12) & 0x1FFFFFFF;
+        if (refraction_bases_.count(tex_base)) return;
+      }
     }
     static constexpr uint32_t kColorInfo[4] = {
         rex::graphics::XE_GPU_REG_RB_COLOR_INFO, rex::graphics::XE_GPU_REG_RB_COLOR1_INFO,
@@ -1328,6 +1463,31 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       request.registros = alias.Apply(msaa);
       ++generacion_encuadre_;  // the scaled viewport and scissor are not the mirror's
     }
+    // Motion blur off: drop RG16F velocity color writes in PreProcessMB while keeping its depth writes to z=000/f1.
+    if (!REXCVAR_GET(rsv2_motion_blur) && !depth_only && pitch == 1280 && c0_base == 0x2D0 && c0_fmt == 6 &&
+        (mask & 0xF) != 0) {
+      alias.Save(g::XE_GPU_REG_RB_COLOR_MASK);
+      registers_[g::XE_GPU_REG_RB_COLOR_MASK] = 0;
+    }
+    // Live PS boolean overrides for MegaPostProcessNormal (0x4904 bits 0..7) and ShadowDepthTest (bit 0 = NumChunks4).
+    if (ps_) {
+      if (EsMegaPostProcess(ps_->huella_contenedor)) {
+        uint32_t clr_bits = 0;
+        if (!REXCVAR_GET(rsv2_distorsion_post)) clr_bits |= (1u << 0) | (1u << 5);
+        if (!REXCVAR_GET(rsv2_film_grain)) clr_bits |= (1u << 3);
+        if (!REXCVAR_GET(rsv2_bloom)) clr_bits |= (1u << 4);
+        if (!REXCVAR_GET(rsv2_motion_blur)) clr_bits |= (1u << 7);
+        if (clr_bits && (registers_[0x4904] & clr_bits)) {
+          alias.Save(0x4904);
+          registers_[0x4904] &= ~clr_bits;
+        }
+      } else if (REXCVAR_GET(rsv2_sombra_pcf_rapido) && EsShadowDepthTest(ps_->huella_contenedor)) {
+        if (registers_[0x4904] & 1u) {
+          alias.Save(0x4904);
+          registers_[0x4904] &= ~1u;
+        }
+      }
+    }
     request.vs = vs_;
     request.ps = ps_;
     request.vs_microcodigo = vs_microcode_;
@@ -1360,7 +1520,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
    private:
     RingGraphicsSystem& system_;
-    std::pair<uint32_t, uint32_t> saved_[12];
+    std::pair<uint32_t, uint32_t> saved_[16];
     uint32_t count_ = 0;
   };
 
@@ -1440,10 +1600,12 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
 
   // Direct3D's clear rectangles (D3D::ClearRects, XDK d3d/api/clear.cpp): three vertices per rectangle in fetch
   // constant 0, seven floats each (x, y, z, then the clear color as the PS writes it, x y z w), at (x1,y1) (x2,y1)
-  // (x2,y2) in the target's pixels. Its pixel shader writes the vertex color: PS c0 is whatever the game left there
-  // (the final fight's 401480A0 yellow was a light's). False if the vertices are not that.
+  // (x2,y2) in the target's pixels. Tracks Z and color validity separately because mode-5 fast color clears encode
+  // the 32-bit color in Z+stencil while leaving the unused vertex color floats uninitialized.
   bool LeerBorradoD3D(uint32_t vertices) {
     borrado_rects_.clear();
+    borrado_z_valido_ = false;
+    borrado_color_valido_ = false;
     const uint32_t f0 = Register(0x4800), f1 = Register(0x4801);
     if (!vertices || vertices % 3 || vertices > 3 * 64 || (f0 & 0x3) != 3 || ((f1 >> 2) & 0xFFFFFF) != vertices * 7) {
       return false;
@@ -1468,19 +1630,29 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       borrado_rects_.push_back({px(std::min(xa, xb)), px(std::min(ya, yb)), px(std::max(xa, xb)), px(std::max(ya, yb))});
     }
     const float z = leer(2);
-    if (!(z >= -0.01f && z <= 1.01f)) return false;
-    borrado_z_ = std::clamp(z, 0.0f, 1.0f);
+    if (z >= -0.01f && z <= 1.01f) {
+      borrado_z_ = std::clamp(z, 0.0f, 1.0f);
+      borrado_z_valido_ = true;
+    }
     borrado_color_ = 0;
+    bool color_ok = true;
     for (uint32_t j = 0; j < 4; ++j) {
       const float c = leer(3 + j);
-      if (!(c >= -0.01f && c <= 1.01f)) return false;
+      if (!(c >= -0.01f && c <= 1.01f)) {
+        color_ok = false;
+        break;
+      }
       borrado_color_ |= uint32_t(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f)) << (j * 8);
     }
-    return true;
+    borrado_color_valido_ = color_ok;
+    return borrado_z_valido_ && borrado_color_valido_;
   }
   std::vector<std::array<int32_t, 4>> borrado_rects_;  // LeerBorradoD3D
+  std::unordered_set<uint32_t> refraction_bases_;
   uint32_t borrado_color_ = 0;
   float borrado_z_ = 0.0f;
+  bool borrado_z_valido_ = false;
+  bool borrado_color_valido_ = false;
   std::unordered_set<uint64_t> borrados_d3d_vistos_;  // EmulateClear: the shapes read from vertices, logged once each
 
   // solo_estencil: the stencil only, the depth kept (Condemned's per-light stencil clears, depthcontrol 8701).
@@ -1521,8 +1693,8 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
       const uint32_t ref_mask = r[g::XE_GPU_REG_RB_STENCILREFMASK];
       stencil = ref_mask & (ref_mask >> 16) & 0xFF;
     }
-    const uint32_t z24 = con_datos ? (uint32_t(std::lround(borrado_z_ * 16777215.0f)) << 8)
-                                   : (reversed ? 0u : 0xFFFFFF00u);
+    const uint32_t z24 = borrado_z_valido_ ? (uint32_t(std::lround(borrado_z_ * 16777215.0f)) << 8)
+                                           : (reversed ? 0u : 0xFFFFFF00u);
     const uint32_t depth_value = z24 | stencil;
     const bool solo_estencil_z =
         solo_estencil || (depth_only && (depth_control & 0x4) == 0 && (depth_control & 0x1) != 0);
@@ -1573,7 +1745,7 @@ class RingGraphicsSystem final : public rex::system::IGraphicsSystem {
     const bool c0_written = !depth_only && !solo_estencil && (mask & 0xF);
     // The color: read from D3D's clear vertices when available, otherwise PS c0 for single-sampled clears.
     uint32_t color = 0;
-    if (con_datos && !color_cero) {
+    if (borrado_color_valido_ && !color_cero) {
       color = borrado_color_;
     } else if (!msaa && !color_cero) {
       for (uint32_t j = 0; j < 4; ++j) {

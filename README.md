@@ -53,15 +53,26 @@ Press **ZL + ZR + Minus** at any time to open the settings overlay. Navigate wit
 | Setting | Options | Default | Restart Required |
 |---|---|---|---|
 | GPU (Handheld) | 307 MHz (Stock), 384 MHz, 460 MHz | 307 MHz | Yes |
-| Resolution | 504p, 540p, 600p, 720p | 540p | Yes |
-| FSR 1 | Off, Soft, Medium, Sharp | Soft | No |
-| Shadow Quality | Low, Medium, High | Medium | Yes |
+| Resolution | 432p, 468p, 504p, 540p, 600p, 720p | 540p | Yes |
+| Upscaler | Off, NIS Soft, NIS Med, NIS Sharp, FSR1 Soft, FSR1 Med, FSR1 Sharp | NIS Soft | No |
+| Shadow Quality | Off, Low, Medium, High | Medium | Yes |
+| Shadow Filter | Normal (16-tap PCF), Fast | Normal | No |
+| Motion Blur | Off, On | On | No |
+| Bloom / Glow | Off, On | On | No |
+| Film Grain | Off, On | On | No |
+| Post Distortion | Off, On | On | No |
+| Refraction / Heat | Off, On | On | No |
+| Distance Fog | Off, On | On | No |
 | Texture Filtering | Trilinear, 2x, 4x, 8x, 16x | Trilinear | Yes |
 | Anti-Aliasing | Off, FXAA | Off | No |
+| Geometry Cache | Safe, Balanced, Fast, Max | Safe | No |
+| Single-Tile Mode | Off, On | On | Yes |
 | Brightness | -5 to +5 | 0 | No |
 | Gamma | 0.80 to 1.20 | 1.00 | No |
 | Vibration | Off, 25%, 50%, 75%, 100% | 50% | No |
 | FPS Counter | Off, On | Off | No |
+
+NIS (NVIDIA Image Scaling) runs directional edge-aware upscaling and contrast-adaptive sharpening in a single pass directly to the swapchain, avoiding the intermediate render target and fragment barrier used by two-pass FSR 1. Hardware DLSS requires Tensor Cores not present on the Nintendo Switch Tegra X1 GPU.
 
 ## Building from Source
 

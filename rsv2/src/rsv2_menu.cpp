@@ -29,11 +29,20 @@ REXCVAR_DEFINE_INT32(rsv2_gamma, 100, "RSV2", "Gamma in the output pass in hundr
 
 REXCVAR_DECLARE(int32_t, rsv2_gpu_portatil_mhz);
 REXCVAR_DECLARE(int32_t, nfsmw_nativo_anisotropico);
+REXCVAR_DECLARE(int32_t, nfsmw_dk_geometria_confianza);
 REXCVAR_DECLARE(double, input_vibracion_fuerza);
 REXCVAR_DECLARE(bool, switch_contador_fps);
 REXCVAR_DECLARE(int32_t, switch_fsr1);
 REXCVAR_DECLARE(int32_t, switch_escala_resolucion);
 REXCVAR_DECLARE(int32_t, switch_escala_sombras);
+REXCVAR_DECLARE(bool, rsv2_tiling_1x);
+REXCVAR_DECLARE(bool, rsv2_sombra_pcf_rapido);
+REXCVAR_DECLARE(bool, rsv2_motion_blur);
+REXCVAR_DECLARE(bool, rsv2_bloom);
+REXCVAR_DECLARE(bool, rsv2_film_grain);
+REXCVAR_DECLARE(bool, rsv2_distorsion_post);
+REXCVAR_DECLARE(bool, rsv2_refraccion);
+REXCVAR_DECLARE(bool, rsv2_niebla);
 
 namespace rsv2::menu {
 namespace {
@@ -50,6 +59,8 @@ constexpr uint64_t kCerrar = HidNpadButton_B;
 constexpr uint64_t kCombinacion = 0, kArriba = 0, kAbajo = 0, kIzquierda = 0, kDerecha = 0, kAceptar = 0,
                    kCerrar = 0;
 #endif
+
+constexpr size_t kVentanaFilas = 11;
 
 struct Fila {
   const char* nombre;
@@ -79,21 +90,48 @@ std::vector<Fila>& Filas() {
                    static constexpr int32_t kMhz[] = {0, 384, 460};
                    REXCVAR_SET(rsv2_gpu_portatil_mhz, kMhz[i]);
                  }, true});
-    f.push_back({"RESOLUTION", "switch_escala_resolucion", {"504P", "540P", "600P", "720P"}, {"70", "75", "83", "100"},
-                 [] { return Cercano({70, 75, 83, 100}, REXCVAR_GET(switch_escala_resolucion)); },
+    f.push_back({"RESOLUTION", "switch_escala_resolucion",
+                 {"432P", "468P", "504P", "540P", "600P", "720P"}, {"60", "65", "70", "75", "83", "100"},
+                 [] { return Cercano({60, 65, 70, 75, 83, 100}, REXCVAR_GET(switch_escala_resolucion)); },
                  [](size_t i) {
-                   static constexpr int32_t kRes[] = {70, 75, 83, 100};
+                   static constexpr int32_t kRes[] = {60, 65, 70, 75, 83, 100};
                    REXCVAR_SET(switch_escala_resolucion, kRes[i]);
                  }, true});
-    f.push_back({"FSR 1", "switch_fsr1", {"OFF", "SOFT", "MEDIUM", "SHARP"}, {"0", "1", "2", "3"},
-                 [] { return Cercano({0, 1, 2, 3}, REXCVAR_GET(switch_fsr1)); },
-                 [](size_t i) { REXCVAR_SET(switch_fsr1, int32_t(i)); }, false});
-    f.push_back({"SHADOW QUALITY", "switch_escala_sombras", {"LOW", "MEDIUM", "HIGH"}, {"50", "75", "100"},
-                 [] { return Cercano({50, 75, 100}, REXCVAR_GET(switch_escala_sombras)); },
+    f.push_back({"UPSCALER", "switch_fsr1",
+                 {"OFF", "NIS SOFT", "NIS MED", "NIS SHARP", "FSR1 SOFT", "FSR1 MED", "FSR1 SHARP"},
+                 {"0", "4", "5", "6", "1", "2", "3"},
+                 [] { return Cercano({0, 4, 5, 6, 1, 2, 3}, REXCVAR_GET(switch_fsr1)); },
                  [](size_t i) {
-                   static constexpr int32_t kSom[] = {50, 75, 100};
+                   static constexpr int32_t kModo[] = {0, 4, 5, 6, 1, 2, 3};
+                   REXCVAR_SET(switch_fsr1, kModo[i]);
+                 }, false});
+    f.push_back({"SHADOW QUALITY", "switch_escala_sombras", {"OFF", "LOW", "MEDIUM", "HIGH"}, {"0", "50", "75", "100"},
+                 [] { return Cercano({0, 50, 75, 100}, REXCVAR_GET(switch_escala_sombras)); },
+                 [](size_t i) {
+                   static constexpr int32_t kSom[] = {0, 50, 75, 100};
                    REXCVAR_SET(switch_escala_sombras, kSom[i]);
                  }, true});
+    f.push_back({"SHADOW FILTER", "rsv2_sombra_pcf_rapido", {"NORMAL", "FAST"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_sombra_pcf_rapido)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_sombra_pcf_rapido, i == 1); }, false});
+    f.push_back({"MOTION BLUR", "rsv2_motion_blur", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_motion_blur)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_motion_blur, i == 1); }, false});
+    f.push_back({"BLOOM / GLOW", "rsv2_bloom", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_bloom)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_bloom, i == 1); }, false});
+    f.push_back({"FILM GRAIN", "rsv2_film_grain", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_film_grain)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_film_grain, i == 1); }, false});
+    f.push_back({"POST DISTORTION", "rsv2_distorsion_post", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_distorsion_post)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_distorsion_post, i == 1); }, false});
+    f.push_back({"REFRACTION / HEAT", "rsv2_refraccion", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_refraccion)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_refraccion, i == 1); }, false});
+    f.push_back({"DISTANCE FOG", "rsv2_niebla", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_niebla)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_niebla, i == 1); }, false});
     f.push_back({"TEXTURE FILTERING", "nfsmw_nativo_anisotropico", {"TRILINEAR", "2x", "4x", "8x", "16x"},
                  {"0", "2", "4", "8", "16"},
                  [] { return Cercano({0, 2, 4, 8, 16}, REXCVAR_GET(nfsmw_nativo_anisotropico)); },
@@ -101,6 +139,16 @@ std::vector<Fila>& Filas() {
                  true});
     f.push_back({"ANTI-ALIASING", "rsv2_fxaa", {"OFF", "FXAA"}, {"false", "true"},
                  [] { return size_t(REXCVAR_GET(rsv2_fxaa)); }, [](size_t i) { REXCVAR_SET(rsv2_fxaa, i == 1); }, false});
+    f.push_back({"GEOMETRY CACHE", "nfsmw_dk_geometria_confianza", {"SAFE", "BALANCED", "FAST", "MAX"},
+                 {"1", "2", "4", "8"},
+                 [] { return Cercano({1, 2, 4, 8}, REXCVAR_GET(nfsmw_dk_geometria_confianza)); },
+                 [](size_t i) {
+                   static constexpr int32_t kConf[] = {1, 2, 4, 8};
+                   REXCVAR_SET(nfsmw_dk_geometria_confianza, kConf[i]);
+                 }, false});
+    f.push_back({"SINGLE-TILE MODE", "rsv2_tiling_1x", {"OFF", "ON"}, {"false", "true"},
+                 [] { return size_t(REXCVAR_GET(rsv2_tiling_1x)); },
+                 [](size_t i) { REXCVAR_SET(rsv2_tiling_1x, i == 1); }, true});
     {
       Fila b{"BRIGHTNESS", "rsv2_brillo", {}, {}, [] { return size_t(REXCVAR_GET(rsv2_brillo) + 5); },
              [](size_t i) { REXCVAR_SET(rsv2_brillo, int32_t(i) - 5); }, false};
@@ -141,6 +189,7 @@ struct Estado {
   std::mutex candado;
   bool abierto = false;
   size_t fila = 0;
+  size_t desplazamiento = 0;
   std::string aviso;
   std::array<uint64_t, 8> antes{};
 };
@@ -156,21 +205,36 @@ std::string Relleno(std::string s, size_t ancho) {
   return s;
 }
 
-void Pintar(const Estado& e) {
+void AjustarVentana(Estado& e, size_t total) {
+  if (total <= kVentanaFilas) {
+    e.desplazamiento = 0;
+    return;
+  }
+  if (e.fila < e.desplazamiento) e.desplazamiento = e.fila;
+  if (e.fila >= e.desplazamiento + kVentanaFilas) e.desplazamiento = e.fila + 1 - kVentanaFilas;
+  e.desplazamiento = std::min(e.desplazamiento, total - kVentanaFilas);
+}
+
+void Pintar(Estado& e) {
   const auto& filas = Filas();
+  AjustarVentana(e, filas.size());
   std::vector<std::string> lineas;
-  lineas.push_back("\x02" "RAINBOW SIX: VEGAS 2 - SETTINGS");
-  lineas.push_back("");
-  for (size_t i = 0; i < filas.size(); ++i) {
+  char cabecera[64];
+  std::snprintf(cabecera, sizeof(cabecera), "\x02RAINBOW SIX: VEGAS 2 - SETTINGS [%02zu/%02zu]",
+                e.fila + 1, filas.size());
+  lineas.push_back(cabecera);
+  lineas.push_back(e.desplazamiento > 0 ? "\x03  ^ MORE OPTIONS ABOVE" : "");
+  const size_t fin = std::min(filas.size(), e.desplazamiento + kVentanaFilas);
+  for (size_t i = e.desplazamiento; i < fin; ++i) {
     const Fila& f = filas[i];
     const size_t v = std::min(f.Indice(), f.textos.size() - 1);
     std::string linea = std::string(i == e.fila ? "\x01" : "") + " " + Relleno(f.nombre, 20) + "< " + f.textos[v] + " >";
     if (f.al_reiniciar) linea += " !";
     lineas.push_back(linea);
   }
-  lineas.push_back("");
-  lineas.push_back("\x03" " ! APPLIES AT THE NEXT START. DOCKED GPU: 768 MHZ");
-  lineas.push_back("\x03" " UP/DOWN: ROW  LEFT/RIGHT: CHANGE  A: SAVE  B: CLOSE");
+  lineas.push_back(fin < filas.size() ? "\x03  v MORE OPTIONS BELOW" : "");
+  lineas.push_back("\x03 ! APPLIES AT THE NEXT START. DOCKED GPU: 768 MHZ");
+  lineas.push_back("\x03 UP/DOWN: ROW  LEFT/RIGHT: CHANGE  A: SAVE  B: CLOSE");
   if (!e.aviso.empty()) lineas.push_back("\x02 " + e.aviso);
   rex::ui::FijarSuperposicion(std::move(lineas));
 }
@@ -257,11 +321,14 @@ void CargarOpciones() {
   std::error_code ec;
   if (!std::filesystem::exists(Fichero(), ec)) return;
   rex::cvar::LoadConfig(Fichero());
-  REXLOG_INFO("rsv2: opciones de {} (GPU portatil {} MHz, resolucion {}%, sombras {}%, anisotropico {}, FXAA {}, "
-              "FSR1 {}, brillo {}, gamma {})",
+  REXLOG_INFO("rsv2: opciones de {} (GPU {} MHz, res {}%, upscaler {}, sombras {}%, pcf_fast {}, mb {}, bloom {}, "
+              "grain {}, distort {}, refract {}, fog {}, aniso {}, fxaa {}, geom_conf {}, tile1x {})",
               Fichero().string(), REXCVAR_GET(rsv2_gpu_portatil_mhz), REXCVAR_GET(switch_escala_resolucion),
-              REXCVAR_GET(switch_escala_sombras), REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(rsv2_fxaa),
-              REXCVAR_GET(switch_fsr1), REXCVAR_GET(rsv2_brillo), REXCVAR_GET(rsv2_gamma));
+              REXCVAR_GET(switch_fsr1), REXCVAR_GET(switch_escala_sombras), REXCVAR_GET(rsv2_sombra_pcf_rapido),
+              REXCVAR_GET(rsv2_motion_blur), REXCVAR_GET(rsv2_bloom), REXCVAR_GET(rsv2_film_grain),
+              REXCVAR_GET(rsv2_distorsion_post), REXCVAR_GET(rsv2_refraccion), REXCVAR_GET(rsv2_niebla),
+              REXCVAR_GET(nfsmw_nativo_anisotropico), REXCVAR_GET(rsv2_fxaa),
+              REXCVAR_GET(nfsmw_dk_geometria_confianza), REXCVAR_GET(rsv2_tiling_1x));
 }
 
 void Instalar() {
